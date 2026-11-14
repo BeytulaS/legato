@@ -9,9 +9,16 @@ use rune::{Image, ImageCache, Pixels};
 /// every cover it passed.
 const KEEP: usize = 600;
 
+enum Picture {
+    /// Bytes from the network, decoded by Rune's image cache.
+    Decoded(Image),
+    /// Pixels made in the app, as the headless scenes' covers are.
+    Made(Pixels),
+}
+
 struct Slot {
     /// None while the bytes are on their way, or when the fetch failed.
-    image: Option<Image>,
+    image: Option<Picture>,
     used: Cell<u64>,
 }
 
@@ -36,7 +43,10 @@ impl Art {
     pub fn pixels(&self, url: &str) -> Option<&Pixels> {
         let slot = self.slots.get(url)?;
         slot.used.set(self.touch());
-        slot.image.as_ref().filter(|i| i.error().is_none()).map(Image::pixels)
+        match slot.image.as_ref()? {
+            Picture::Decoded(image) => image.error().is_none().then(|| image.pixels()),
+            Picture::Made(pixels) => Some(pixels),
+        }
     }
 
     /// True the first time `url` is asked for, which is when to fetch it.
@@ -49,7 +59,15 @@ impl Art {
     }
 
     pub fn land(&mut self, url: &str, bytes: Option<Vec<u8>>) {
-        let image = bytes.and_then(|b| Some(self.cache.as_ref()?.load(b)));
+        let image = bytes.and_then(|b| Some(Picture::Decoded(self.cache.as_ref()?.load(b))));
+        self.keep(url, image);
+    }
+
+    pub fn put(&mut self, url: &str, pixels: Pixels) {
+        self.keep(url, Some(Picture::Made(pixels)));
+    }
+
+    fn keep(&mut self, url: &str, image: Option<Picture>) {
         let used = Cell::new(self.touch());
         self.slots.insert(url.to_string(), Slot { image, used });
         if self.slots.len() > KEEP {

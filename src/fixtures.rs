@@ -5,6 +5,54 @@ use crate::app::{App, Load, Playback, Route};
 use crate::model::{Artist, Collection, Item, Kind, Library, SearchResults, Track};
 use crate::theme::Palette;
 
+/// Two colours per made-up cover, top-left to bottom-right.
+const COVERS: [([u8; 3], [u8; 3]); 14] = [
+    ([0x1f, 0x4e, 0x5f], [0xe8, 0xa8, 0x7c]), // Harbour Lights
+    ([0x2b, 0x1d, 0x4a], [0xc9, 0x6f, 0xb0]), // Slow Orbit
+    ([0x6b, 0x3a, 0x1e], [0xf2, 0xc1, 0x4e]), // Small Hours
+    ([0x23, 0x45, 0x2c], [0xb8, 0xd4, 0x8a]), // Field Notes
+    ([0x16, 0x1c, 0x3a], [0x5f, 0x8f, 0xd6]), // Timetables
+    ([0x3c, 0x2a, 0x21], [0x9c, 0xb3, 0x7a]), // Understory
+    ([0x4a, 0x14, 0x2a], [0xf0, 0x8a, 0x6c]),
+    ([0x12, 0x33, 0x40], [0x7f, 0xd1, 0xc4]),
+    ([0x38, 0x2e, 0x5c], [0xe6, 0xb8, 0xd8]),
+    ([0x5a, 0x40, 0x10], [0xe9, 0x6f, 0x3a]),
+    ([0x1d, 0x2b, 0x24], [0xd9, 0xcf, 0xa0]),
+    ([0x30, 0x10, 0x10], [0xd8, 0x50, 0x48]),
+    ([0x10, 0x26, 0x4a], [0xa0, 0xc4, 0xf0]),
+    ([0x2a, 0x2a, 0x2a], [0xc8, 0xbc, 0xa8]),
+];
+
+const ALBUMS: [&str; 6] = ["Harbour Lights", "Slow Orbit", "Small Hours", "Field Notes", "Timetables", "Understory"];
+
+fn cover(n: usize) -> Option<String> {
+    Some(format!("fixture:{}", n % COVERS.len()))
+}
+
+/// A soft two-colour gradient with a pale disc, so renders show artwork and the glow it casts.
+fn paint(n: usize) -> rune::Pixels {
+    const SIZE: u32 = 96;
+    let (a, b) = COVERS[n];
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let (cx, cy) = (0.3 + 0.4 * ((n * 37 % 10) as f32 / 10.0), 0.35 + 0.3 * ((n * 53 % 10) as f32 / 10.0));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+            let t = ((u + v) / 2.0).clamp(0.0, 1.0);
+            let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt();
+            let disc = (1.0 - ((d - 0.22) / 0.02).clamp(0.0, 1.0)) * 0.35;
+            for c in 0..3 {
+                let base = a[c] as f32 + (b[c] as f32 - a[c] as f32) * t;
+                rgba.push((base + (255.0 - base) * disc) as u8);
+            }
+            rgba.push(255);
+        }
+    }
+    let pixels = rune::Pixels::new();
+    pixels.set(SIZE, SIZE, rgba);
+    pixels
+}
+
 const SONGS: [(&str, &str, &str, &str); 10] = [
     ("Paper Lanterns", "Marlow & the Tide", "Harbour Lights", "3:42"),
     ("Slow Orbit", "Nine Violet", "Slow Orbit", "4:05"),
@@ -25,13 +73,18 @@ fn tracks() -> Vec<Track> {
         artist: artist.to_string(),
         album: Some(album.to_string()),
         duration: duration.to_string(),
-        thumb: None,
+        thumb: cover(ALBUMS.iter().position(|a| a == album).unwrap_or(0)),
         liked: i % 4 == 1,
     }).collect()
 }
 
 fn item(kind: Kind, i: usize, title: &str, subtitle: &str) -> Item {
-    Item { kind, id: format!("{kind:?}-{i}"), title: title.into(), subtitle: subtitle.into(), thumb: None }
+    let first = match kind {
+        Kind::Album => 0,
+        Kind::Artist => 6,
+        Kind::Playlist => 9,
+    };
+    Item { kind, id: format!("{kind:?}-{i}"), title: title.into(), subtitle: subtitle.into(), thumb: cover(first + i) }
 }
 
 fn albums() -> Vec<Item> {
@@ -41,6 +94,9 @@ fn albums() -> Vec<Item> {
 
 fn base(s: &mut App) {
     s.pal = Palette::fallback();
+    for n in 0..COVERS.len() {
+        s.art.put(&format!("fixture:{n}"), paint(n));
+    }
     s.signed_in = true;
     s.library = Load::Ready(Library {
         playlists: ["Morning coffee", "Deep focus", "Long drives", "Rainy day", "Kitchen dancing"]
@@ -81,7 +137,7 @@ pub fn album(s: &mut App) {
         id: "Album-0".into(),
         title: "Harbour Lights".into(),
         subtitle: "Marlow & the Tide · 2023 · 10 songs · 41 minutes".into(),
-        thumb: None,
+        thumb: cover(0),
         tracks: tracks(),
     });
 }
@@ -94,7 +150,7 @@ pub fn artist(s: &mut App) {
         id: "Artist-0".into(),
         name: "Marlow & the Tide".into(),
         subtitle: "412K subscribers".into(),
-        thumb: None,
+        thumb: cover(7),
         songs: tracks(),
         albums: albums(),
         singles: albums().into_iter().take(2).collect(),

@@ -1,9 +1,9 @@
 //! The main pane: the search field over the page for the current route.
 
-use rune::{Cursor, El, ScrollSpec, Tx, col, el, icon, row, spacer, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use super::icons;
-use super::parts::{BODY, CAPS, H1, H2, SMALL, art, button, icon_button, message, shelf, track_list, track_row};
+use super::parts::{BODY, CAPS, H1, HEART, LEAD, SMALL, TIME, art, button, heading, icon_button, message, shelf, track_list, track_row};
 use crate::app::{App, Load, Route, Source};
 use crate::model::{Item, Kind, LIKED};
 
@@ -15,12 +15,31 @@ pub fn main(s: &App) -> El {
         Route::Artist(_) => artist(s),
         Route::SignIn => sign_in(s),
     };
-    col().key("main").grow(1.0).min_w(0.0).h_full().child(top_bar(s)).child(page)
+    let mut main = col().key("main").grow(1.0).min_w(0.0).h_full();
+    if let Some(glow) = glow(s) {
+        main = main.child(glow);
+    }
+    main.child(top_bar(s)).child(page)
+}
+
+/// The cover of the open album, playlist or artist, blurred into a wash of its colours behind
+/// the top of the page, so each page takes on the look of its music.
+fn glow(s: &App) -> Option<El> {
+    let p = &s.pal;
+    let thumb = match &s.route {
+        Route::Collection(..) => s.collection.ready()?.thumb.as_ref(),
+        Route::Artist(_) => s.artist.ready()?.thumb.as_ref(),
+        _ => None,
+    }?;
+    let pixels = s.art.pixels(thumb)?;
+    let wash = el().absolute(-120.0, -260.0).size(1800.0, 640.0).pixels_fit(pixels, SurfaceFit::Fill).blur(64.0).opacity(0.7);
+    let fade = el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(440.0).linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.5, p.bg.alpha(0.5)), (0.9, p.bg), (1.0, p.bg)]);
+    Some(col().key("glow").pin(Some(0.0), Some(0.0), Some(0.0), None).h(440.0).clip_rounded(0.0).child(wash).child(fade))
 }
 
 fn top_bar(s: &App) -> El {
     let p = &s.pal;
-    let field = text_input(&s.query, BODY).key("search-field").label("Search").single_line().grow(1.0)
+    let field = text_input(&s.query, BODY).key("search-field").label("Search").single_line().grow(1.0).min_w(0.0)
         .color(p.text).placeholder("Search songs, albums, artists", p.faint)
         .on_edit(|s: &mut App| &mut s.query)
         .on_input_change(|s: &mut App, tx: &mut Tx| s.search_changed(tx))
@@ -32,8 +51,8 @@ fn top_bar(s: &App) -> El {
     };
     row().w_full().h(64.0).px(18.0).gap(8.0).center_y()
         .child(back)
-        .child(row().key("search-box").h(38.0).px(14.0).gap(10.0).center_y().grow(1.0).max_w(520.0)
-            .radius(p.r(19.0)).fill(p.raised)
+        .child(row().key("search-box").h(40.0).px(14.0).gap(10.0).center_y().grow(1.0).max_w(520.0)
+            .radius(p.r(12.0)).fill(p.panel.alpha(0.6)).border(1.0, p.line)
             .child(icon(&icons::SEARCH, 15.0).color(p.faint))
             .child(field))
         .child(spacer())
@@ -44,11 +63,10 @@ fn top_bar(s: &App) -> El {
 /// A page that scrolls as one column.
 fn scroll_page(key: String, content: El) -> El {
     col().key(key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
-        .child(content.w_full().px(22.0).pb(24.0).gap(26.0))
+        .child(content.w_full().px(22.0).pb(28.0).gap(32.0))
 }
 
 fn search(s: &App) -> El {
-    let p = &s.pal;
     let found = match &s.search {
         Load::Idle => return message(s, "Find something to play", "Press / and type a song, an album or an artist."),
         Load::Loading => return message(s, "Searching…", &s.searched),
@@ -60,7 +78,7 @@ fn search(s: &App) -> El {
     }
     let mut page = col();
     if !found.songs.is_empty() {
-        let mut songs = col().w_full().child(text("Songs").font(H2).color(p.text).px(8.0).pb(8.0));
+        let mut songs = col().w_full().child(heading(s, "Songs").pb(10.0));
         for (i, track) in found.songs.iter().enumerate().take(8) {
             songs = songs.child(track_row(s, Source::Search, i, track).key(format!("song-{i}")));
         }
@@ -101,9 +119,9 @@ fn library(s: &App) -> El {
 
 fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, subtitle: &str, source: Source) -> El {
     let p = &s.pal;
-    const SIZE: f32 = 184.0;
+    const SIZE: f32 = 212.0;
     let has_tracks = !s.tracks(source).is_empty();
-    let mut actions = row().gap(10.0).pt(8.0);
+    let mut actions = row().gap(10.0).pt(10.0);
     if has_tracks {
         actions = actions
             .child(button(s, "play-all", "Play", Some(&icons::PLAY), true)
@@ -114,9 +132,9 @@ fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, s
                     s.queue.shuffle_upcoming();
                 }));
     }
-    row().w_full().gap(24.0).px(8.0).pt(8.0).pb(22.0).items_end()
-        .child(art(s, thumb, SIZE, if round { SIZE / 2.0 } else { p.r(10.0) }))
-        .child(col().grow(1.0).min_w(0.0).gap(6.0)
+    row().w_full().gap(28.0).px(8.0).pt(12.0).pb(26.0).items_end()
+        .child(art(s, thumb, SIZE, if round { SIZE / 2.0 } else { p.r(12.0) }).shadow(18.0, 56.0, Color::BLACK.alpha(0.45)))
+        .child(col().grow(1.0).min_w(0.0).gap(8.0)
             .child(text(kind.to_string()).font(CAPS).color(p.accent))
             .child(text(title.to_string()).font(H1).color(p.text).max_lines(2))
             .child(text(subtitle.to_string()).font(BODY).color(p.dim).truncate())
@@ -126,7 +144,18 @@ fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, s
 fn collection_hero(s: &App) -> El {
     let Some(c) = s.collection.ready() else { return el() };
     let kind = if c.kind == Kind::Album { "ALBUM" } else { "PLAYLIST" };
-    hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, Source::Collection)
+    let p = &s.pal;
+    let label = |t: &str| text(t.to_string()).font(CAPS).color(p.faint);
+    let mut columns = row().w_full().h(30.0).px(10.0).gap(14.0).center_y()
+        .child(row().w(LEAD).justify_end().child(label("#")))
+        .child(label("TITLE").grow(3.0).min_w(0.0));
+    if c.kind != Kind::Album {
+        columns = columns.child(label("ALBUM").grow(2.0).min_w(0.0));
+    }
+    columns = columns.child(el().w(HEART)).child(row().w(TIME).justify_end().child(icon(&icons::CLOCK, 13.0).color(p.faint)));
+    col().w_full()
+        .child(hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, Source::Collection))
+        .child(col().w_full().pb(6.0).child(columns).child(el().w_full().h(1.0).fill(p.line)))
 }
 
 fn collection(s: &App) -> El {
@@ -138,7 +167,6 @@ fn collection(s: &App) -> El {
 }
 
 fn artist(s: &App) -> El {
-    let p = &s.pal;
     let a = match &s.artist {
         Load::Idle | Load::Loading => return message(s, "Loading…", ""),
         Load::Failed(e) => return message(s, "Couldn't open this artist", e),
@@ -146,7 +174,7 @@ fn artist(s: &App) -> El {
     };
     let mut page = col().child(hero(s, &a.thumb, true, "ARTIST", &a.name, &a.subtitle, Source::Artist));
     if !a.songs.is_empty() {
-        let mut songs = col().w_full().child(text("Top songs").font(H2).color(p.text).px(8.0).pb(8.0));
+        let mut songs = col().w_full().child(heading(s, "Top songs").pb(10.0));
         for (i, track) in a.songs.iter().enumerate().take(8) {
             songs = songs.child(track_row(s, Source::Artist, i, track).key(format!("top-{i}")));
         }
@@ -173,8 +201,8 @@ fn sign_in(s: &App) -> El {
     let mut steps = col().gap(10.0);
     for (i, step) in STEPS.iter().enumerate() {
         steps = steps.child(row().gap(12.0)
-            .child(text(format!("{}", i + 1)).font(BODY).color(p.accent).w(14.0))
-            .child(text(*step).font(BODY).color(p.dim).grow(1.0).min_w(0.0)));
+            .child(text(format!("{}", i + 1)).font(super::parts::FIGURE).color(p.accent).w(22.0).h(22.0).align(rune::Align::Center).radius(11.0).fill(p.accent.alpha(0.12)).pt(3.0))
+            .child(text(*step).font(BODY).color(p.dim).wrap().grow(1.0).min_w(0.0)));
     }
     let field = text_input(&s.cookie, BODY).key("cookie-field").label("Cookie header").single_line().grow(1.0)
         .color(p.text).placeholder("Paste the Cookie header here", p.faint)
@@ -184,12 +212,12 @@ fn sign_in(s: &App) -> El {
     let card = col().key("sign-in-card").w_full().max_w(560.0).gap(20.0)
         .child(text("Sign in to YouTube Music").font(H1).color(p.text))
         .child(text("YouTube Music has no sign-in for other apps, so ytm borrows your browser's session. Searching and playing work without it; your library, liked songs and likes need it.")
-            .font(BODY).color(p.dim))
+            .font(BODY).color(p.dim).wrap())
         .child(steps)
-        .child(row().h(42.0).px(14.0).center_y().radius(p.r(10.0)).fill(p.raised).child(field))
+        .child(row().h(44.0).px(14.0).center_y().radius(p.r(10.0)).fill(p.panel.alpha(0.6)).border(1.0, p.line).child(field))
         .child(row().gap(14.0).center_y()
             .child(button(s, "sign-in-button", label, None, true).on_press(|s: &mut App| s.sign_in()))
             .child(text("The cookie is saved only on this computer, in ~/.config/ytm-native, readable only by you.")
-                .font(SMALL).color(p.faint).grow(1.0).min_w(0.0)));
+                .font(SMALL).color(p.faint).wrap().grow(1.0).min_w(0.0)));
     col().key("sign-in").w_full().grow(1.0).min_h(0.0).px(30.0).pt(20.0).cursor(Cursor::Default).child(card)
 }

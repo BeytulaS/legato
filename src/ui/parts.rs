@@ -9,12 +9,14 @@ use super::icons;
 use crate::app::{App, Source};
 use crate::model::{Item, Kind, Track};
 
-pub const H1: TextStyle = TextStyle::new(30.0, 700.0).lh(36.0).tracking(-0.4);
-pub const H2: TextStyle = TextStyle::new(17.0, 650.0).lh(22.0);
+pub const H1: TextStyle = TextStyle::new(44.0, 800.0).lh(50.0).tracking(-1.4);
+pub const H2: TextStyle = TextStyle::new(19.0, 700.0).lh(24.0).tracking(-0.3);
 pub const BODY: TextStyle = TextStyle::new(13.5, 450.0).lh(18.0);
 pub const STRONG: TextStyle = TextStyle::new(13.5, 600.0).lh(18.0);
 pub const SMALL: TextStyle = TextStyle::new(12.0, 450.0).lh(16.0);
-pub const CAPS: TextStyle = TextStyle::new(10.5, 650.0).lh(14.0).tracking(0.8);
+/// Labels and figures are set in the monospace face, as the rest of an Omarchy desktop is.
+pub const CAPS: TextStyle = TextStyle::new(10.5, 600.0).lh(14.0).tracking(1.4).mono();
+pub const FIGURE: TextStyle = TextStyle::new(11.5, 450.0).lh(16.0).mono().features("'tnum' 1");
 
 /// A square of artwork, or a quiet placeholder until it arrives.
 pub fn art(s: &App, url: &Option<String>, size: f32, radius: f32) -> El {
@@ -24,6 +26,18 @@ pub fn art(s: &App, url: &Option<String>, size: f32, radius: f32) -> El {
         Some(pixels) => tile.pixels_fit(pixels, SurfaceFit::Fill),
         None => tile.center().child(icon(&icons::NOTE, (size * 0.36).max(12.0)).color(p.faint.alpha(0.6))),
     }
+}
+
+/// Three bars that bounce while `playing`, in place of a number or over artwork. They move
+/// with the playback position, so they rest when the music does.
+pub fn equalizer(s: &App, playing: bool, color: Color) -> El {
+    let t = s.position as f32 * 4.0;
+    let mut bars = row().h(14.0).gap(2.0).items_end();
+    for (i, phase) in [0.0f32, 2.1, 4.2].into_iter().enumerate() {
+        let level = if playing { 0.35 + 0.65 * ((t * (1.0 + i as f32 * 0.37) + phase).sin() * 0.5 + 0.5) } else { 0.3 };
+        bars = bars.child(el().w(3.0).h(14.0 * level).radius(1.5).fill(color));
+    }
+    bars
 }
 
 pub fn icon_button(s: &App, key: &'static str, label: &str, glyph: &'static Icon, size: f32, color: Color) -> El {
@@ -58,17 +72,29 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     };
     let compact = source == Source::Queue;
     let ink = if current { p.accent } else { p.text };
+    let playing = current && s.playback == crate::app::Playback::Playing;
+    // On an album's own page every row has the same cover, so the rows are numbered instead.
+    let on_album = source == Source::Collection && s.collection.ready().is_some_and(|c| c.kind == Kind::Album);
 
+    let lead = if on_album {
+        let mark = if current { equalizer(s, playing, p.accent) } else { text(format!("{}", index + 1)).font(FIGURE).color(p.faint) };
+        row().w(LEAD).h(38.0).center_y().justify_end().child(mark)
+    } else if current {
+        col().size(LEAD, LEAD)
+            .child(art(s, &track.thumb, LEAD, p.r(6.0)).absolute(0.0, 0.0))
+            .child(col().absolute(0.0, 0.0).size(LEAD, LEAD).radius(p.r(6.0)).center().fill(Color::BLACK.alpha(0.5))
+                .child(equalizer(s, playing, Color::WHITE)))
+    } else {
+        art(s, &track.thumb, LEAD, p.r(6.0))
+    };
     let names = col().grow(3.0).min_w(0.0).gap(1.0)
         .child(text(track.title.clone()).font(STRONG).color(ink).truncate())
         .child(text(track.artist.clone()).font(SMALL).color(p.dim).truncate());
-    let mut line = row().w_full().h(52.0).px(10.0).gap(12.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
-        .fill(if current { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
-        .hover(p.text.alpha(0.06))
-        .child(art(s, &track.thumb, 38.0, p.r(5.0)))
+    let mut line = row().w_full().h(52.0).px(10.0).gap(14.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
+        .fill(if current { p.accent.alpha(0.09) } else { Color::TRANSPARENT })
+        .hover(p.text.alpha(0.05))
+        .child(lead)
         .child(names);
-    // On an album's own page every row would name the same album.
-    let on_album = source == Source::Collection && s.collection.ready().is_some_and(|c| c.kind == Kind::Album);
     if !compact {
         if let Some(album) = track.album.as_ref().filter(|_| !on_album) {
             line = line.child(text(album.clone()).font(SMALL).color(p.faint).truncate().grow(2.0).min_w(0.0));
@@ -76,15 +102,20 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
         let id = track.id.clone();
         let liked = track.liked;
         let heart = if liked { icon(&icons::HEART_FULL, 15.0).color(p.accent) } else { icon(&icons::HEART, 15.0).color(p.faint.alpha(0.5)) };
-        line = line.child(col().size(30.0, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08))
+        line = line.child(col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08))
             .label(if liked { "Unlike" } else { "Like" }.to_string()).role("button")
             .child(heart)
             .on_press(move |s: &mut App| s.like(id.clone(), !liked)));
     }
-    line = line.child(text(track.duration.clone()).font(SMALL).color(p.faint).w(40.0).align(rune::Align::End));
+    line = line.child(text(track.duration.clone()).font(FIGURE).color(p.faint).w(TIME).align(rune::Align::End));
     // The row's padding sits inside it, as virtual lists need.
     col().w_full().py(1.0).child(line.on_press(move |s: &mut App| s.play_from(source, index)))
 }
+
+/// Column widths shared by the rows and the header over them.
+pub const LEAD: f32 = 40.0;
+pub const HEART: f32 = 30.0;
+pub const TIME: f32 = 40.0;
 
 /// A scrolling list of `source`'s tracks, building only the rows on screen. `header` scrolls
 /// away with the first rows.
@@ -122,22 +153,38 @@ pub fn card(s: &App, key: String, item: &Item) -> El {
     let p = &s.pal;
     let round = if item.kind == Kind::Artist { CARD / 2.0 } else { p.r(8.0) };
     let open = item.clone();
-    col().key(key).w(CARD + 16.0).padding(8.0).gap(8.0).radius(p.r(10.0)).hover(p.text.alpha(0.06)).cursor(Cursor::Pointer)
-        .child(art(s, &item.thumb, CARD, round))
+    // Liked songs has no cover of its own, so it gets one in the theme's accent.
+    let cover = if item.id == crate::model::LIKED && item.thumb.is_none() {
+        col().size(CARD, CARD).radius(round).center().fill(p.accent)
+            .linear_gradient(std::f32::consts::PI * 0.75, [(0.0, Color::WHITE.alpha(0.18)), (1.0, Color::BLACK.alpha(0.35))])
+            .child(icon(&icons::HEART_FULL, 48.0).color(p.on_accent))
+    } else {
+        art(s, &item.thumb, CARD, round)
+    };
+    col().key(key).w(CARD + 16.0).padding(8.0).gap(10.0).radius(p.r(12.0)).hover(p.text.alpha(0.05)).cursor(Cursor::Pointer)
+        .press_scale(0.98)
+        .child(cover.shadow(10.0, 28.0, Color::BLACK.alpha(0.28)))
         .child(col().gap(2.0)
             .child(text(item.title.clone()).font(STRONG).color(p.text).truncate())
             .child(text(item.subtitle.clone()).font(SMALL).color(p.dim).truncate()))
         .on_press(move |s: &mut App| s.open(&open))
 }
 
-pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
+/// A section's title, with a short accent rule before it.
+pub fn heading(s: &App, title: &str) -> El {
     let p = &s.pal;
+    row().px(8.0).gap(10.0).center_y()
+        .child(el().size(3.0, 16.0).radius(1.5).fill(p.accent))
+        .child(text(title.to_string()).font(H2).color(p.text))
+}
+
+pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
     let mut grid = row().flex_wrap().gap(4.0);
     for (i, item) in items.iter().enumerate() {
         grid = grid.child(card(s, format!("{key}-{i}"), item));
     }
-    col().w_full().gap(8.0)
-        .child(text(title.to_string()).font(H2).color(p.text).px(8.0))
+    col().w_full().gap(10.0)
+        .child(heading(s, title))
         .child(grid)
 }
 
@@ -145,19 +192,22 @@ pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
 pub fn slider(s: &App, key: &'static str, label: &str, fraction: f64, on_change: fn(&mut App, f64, rune::Phase)) -> El {
     let p = &s.pal;
     let fraction = fraction.clamp(0.0, 1.0) as f32;
+    let knob = el().size(12.0, 12.0).radius(6.0).fill(p.text).ml(-6.0).shadow(1.0, 4.0, Color::BLACK.alpha(0.4));
     row().key(key).role("slider").label(label.to_string()).h(18.0).center_y().cursor(Cursor::Pointer)
         .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
             if d.w > 0.0 {
                 on_change(s, (d.x / d.w).clamp(0.0, 1.0) as f64, d.phase);
             }
         })
-        .child(row().w_full().h(4.0).radius(2.0).fill(p.text.alpha(0.14))
-            .child(el().key("fill").w_frac(fraction).h(4.0).radius(2.0).fill(p.accent)))
+        .child(row().w_full().h(4.0).radius(2.0).center_y().fill(p.text.alpha(0.12))
+            .child(el().key("fill").w_frac(fraction).h(4.0).radius(2.0).fill(p.accent))
+            .child(knob))
 }
 
 pub fn message(s: &App, title: &str, detail: &str) -> El {
     let p = &s.pal;
     col().w_full().grow(1.0).center().gap(6.0).padding(40.0)
+        .child(icon(&icons::NOTE, 28.0).color(p.accent.alpha(0.7)).mb(8.0))
         .child(text(title.to_string()).font(H2).color(p.dim))
-        .child(text(detail.to_string()).font(BODY).color(p.faint))
+        .child(text(detail.to_string()).font(BODY).color(p.faint).wrap().max_w(480.0))
 }

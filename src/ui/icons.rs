@@ -25,6 +25,7 @@ macro_rules! icons {
 }
 
 icons! {
+    CLOCK = "ytm-clock": stroke!("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M12 7v5l3 2");
     PLAY = "ytm-play": solid!("M7 4.5v15l12-7.5z");
     PAUSE = "ytm-pause": solid!("M7 5h2.5v14H7z", "M14.5 5H17v14h-2.5z");
     NEXT = "ytm-next": concat!(solid!("M5 5v14l10-7z"), stroke!("M19 5v14"));

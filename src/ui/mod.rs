@@ -10,15 +10,26 @@ use rune::{Cursor, Cx, El, ScrollSpec, col, el, icon, row, spacer, text};
 
 use crate::app::{App, Route, Source};
 use crate::model::{Kind, LIKED};
-use parts::{BODY, CAPS, H2, SMALL, track_list};
+use parts::{BODY, CAPS, FIGURE, H2, SMALL, track_list};
+
+/// The gap between the sheets, like the gaps between tiled windows.
+const GAP: f32 = 6.0;
+
+/// A raised surface on the darker base: the page and the queue sit on these.
+fn sheet(s: &App) -> El {
+    let p = &s.pal;
+    col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).fill(p.bg).border(1.0, p.line)
+}
 
 pub fn view(s: &App, _: &mut Cx<App>) -> El {
     let p = &s.pal;
-    let mut body = row().w_full().grow(1.0).min_h(0.0).child(sidebar(s)).child(pages::main(s));
+    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(GAP).pr(GAP).pt(GAP)
+        .child(sidebar(s))
+        .child(sheet(s).grow(1.0).min_w(0.0).child(pages::main(s)));
     if s.show_queue {
         body = body.child(queue(s));
     }
-    let mut root = col().w_full().h_full().fill(p.bg).child(body);
+    let mut root = col().w_full().h_full().fill(p.panel).child(body);
     if let Some((message, _)) = &s.notice {
         root = root.child(
             row().key("notice").w_full().px(20.0).py(10.0).gap(10.0).center_y().fill(p.raised)
@@ -63,9 +74,10 @@ fn sidebar(s: &App) -> El {
         let on = s.route == Route::Collection(Kind::Playlist, item.id.clone());
         let open = item.clone();
         playlists = playlists.child(
-            row().key(format!("sidebar-playlist-{i}")).h(32.0).px(10.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
-                .fill(if on { p.text.alpha(0.09) } else { rune::Color::TRANSPARENT })
-                .hover(p.text.alpha(0.06))
+            row().key(format!("sidebar-playlist-{i}")).h(40.0).px(6.0).gap(10.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
+                .fill(if on { p.text.alpha(0.07) } else { rune::Color::TRANSPARENT })
+                .hover(p.text.alpha(0.05))
+                .child(parts::art(s, &item.thumb, 30.0, p.r(5.0)))
                 .child(text(item.title.clone()).font(BODY).color(if on { p.text } else { p.dim }).truncate().grow(1.0).min_w(0.0))
                 .on_press(move |s: &mut App| s.open(&open)),
         );
@@ -77,14 +89,16 @@ fn sidebar(s: &App) -> El {
         nav_row(s, "sign-in", "Sign in", &icons::USER, s.route == Route::SignIn).on_press(|s: &mut App| s.go(Route::SignIn))
     };
 
-    let mut side = col().key("sidebar").w(228.0).h_full().padding(12.0).gap(14.0).fill(p.panel)
-        .child(row().h(32.0).px(10.0).gap(10.0).center_y()
-            .child(icon(&icons::NOTE, 18.0).color(p.accent))
+    let mark = col().size(26.0, 26.0).radius(p.r(7.0)).center().fill(p.accent)
+        .child(icon(&icons::NOTE, 15.0).color(p.on_accent));
+    let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0).gap(16.0)
+        .child(row().h(40.0).px(8.0).gap(10.0).center_y()
+            .child(mark)
             .child(text("ytm").font(H2).color(p.text)))
         .child(nav);
     if s.signed_in {
         side = side
-            .child(text("PLAYLISTS").font(CAPS).color(p.faint).px(10.0))
+            .child(text("PLAYLISTS").font(CAPS).color(p.faint).px(10.0).pt(4.0))
             .child(col().key("sidebar-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(playlists));
     } else {
         side = side.child(spacer());
@@ -100,11 +114,11 @@ fn queue(s: &App) -> El {
     } else {
         track_list(s, Source::Queue, "queue".into(), None)
     };
-    col().key("queue").w(340.0).h_full().fill(p.panel)
-        .child(row().h(56.0).px(20.0).center_y().gap(8.0)
+    sheet(s).key("queue").w(340.0)
+        .child(row().h(60.0).px(20.0).center_y().gap(8.0)
             .child(text("Queue").font(H2).color(p.text))
             .child(spacer())
-            .child(text(format!("{count} songs")).font(SMALL).color(p.faint)))
+            .child(text(format!("{count} SONGS")).font(CAPS).color(p.faint)))
         .child(body)
 }
 
@@ -129,13 +143,14 @@ fn help(s: &App) -> El {
     let mut list = col().gap(10.0);
     for (keys, what) in KEYS {
         list = list.child(row().gap(16.0).center_y()
-            .child(text(keys).font(SMALL.mono()).color(p.accent).w(120.0))
+            .child(text(keys).font(FIGURE).color(p.accent).w(120.0))
             .child(text(what).font(BODY).color(p.text)));
     }
-    let card = col().key("help-card").w(380.0).padding(24.0).gap(18.0).radius(p.r(12.0)).fill(p.raised).border(1.0, p.line)
+    let card = col().key("help-card").w(400.0).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised).border(1.0, p.line)
+        .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
         .child(text("Keyboard").font(H2).color(p.text))
         .child(list);
-    col().key("help").absolute(0.0, 0.0).w_full().h_full().center().fill(rune::Color::BLACK.alpha(0.55))
+    col().key("help").absolute(0.0, 0.0).w_full().h_full().center().backdrop_blur(12.0).fill(rune::Color::BLACK.alpha(0.4))
         .on_press(|s: &mut App| s.show_help = false)
         .child(card)
 }

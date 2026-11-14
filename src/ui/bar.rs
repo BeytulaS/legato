@@ -1,16 +1,15 @@
 //! The now-playing bar: what is playing, the transport, the seek bar and the volume.
 
-use rune::{Cursor, El, Phase, col, icon, row, text};
+use rune::{Color, Cursor, El, Phase, SurfaceFit, col, el, icon, row, text};
 
 use super::icons;
-use super::parts::{SMALL, STRONG, art, icon_button, slider};
+use super::parts::{FIGURE, SMALL, STRONG, art, icon_button, slider};
 use crate::app::{App, Playback};
 use crate::model::clock;
 use crate::queue::Repeat;
 
 pub fn view(s: &App) -> El {
-    let p = &s.pal;
-    row().key("bar").w_full().h(84.0).px(16.0).gap(16.0).center_y().fill(p.panel)
+    row().key("bar").w_full().h(88.0).px(16.0).gap(16.0).center_y()
         .child(now_playing(s))
         .child(transport(s))
         .child(extras(s))
@@ -24,7 +23,13 @@ fn now_playing(s: &App) -> El {
     };
     let liked = track.liked;
     let (glyph, ink) = if liked { (&icons::HEART_FULL, p.accent) } else { (&icons::HEART, p.dim) };
-    side.child(art(s, &track.thumb, 52.0, p.r(6.0)))
+    // The cover's colours spill softly around it, as the open page's do.
+    let mut cover = col().size(56.0, 56.0);
+    if let Some(pixels) = track.thumb.as_deref().and_then(|u| s.art.pixels(u)) {
+        cover = cover.child(el().absolute(-14.0, -14.0).size(84.0, 84.0).pixels_fit(pixels, SurfaceFit::Fill).blur(18.0).opacity(0.45));
+    }
+    cover = cover.child(art(s, &track.thumb, 56.0, p.r(8.0)).absolute(0.0, 0.0));
+    side.child(cover)
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(text(track.title.clone()).key("now-title").font(STRONG).color(p.text).truncate())
             .child(text(track.artist.clone()).key("now-artist").font(SMALL).color(p.dim).truncate()))
@@ -43,12 +48,13 @@ fn transport(s: &App) -> El {
     };
     let playing = matches!(s.playback, Playback::Playing | Playback::Loading);
     let play = col().key("play").role("button").label(if playing { "Pause" } else { "Play" }.to_string())
-        .size(38.0, 38.0).radius(19.0).center().cursor(Cursor::Pointer).press_scale(0.94)
+        .size(40.0, 40.0).radius(20.0).center().cursor(Cursor::Pointer).press_scale(0.92)
         .fill(if active { p.accent } else { p.text.alpha(0.12) })
+        .shadow(4.0, 18.0, if active { p.accent.alpha(0.35) } else { Color::TRANSPARENT })
         .opacity(if s.playback == Playback::Loading { 0.6 } else { 1.0 })
         .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0).color(if active { p.on_accent } else { p.faint }))
         .on_press(|s: &mut App| s.toggle_pause());
-    let buttons = row().gap(6.0).center_y()
+    let buttons = row().gap(10.0).center_y()
         .child(icon_button(s, "shuffle", "Shuffle the queue", &icons::SHUFFLE, 16.0, p.dim)
             .on_press(|s: &mut App| s.queue.shuffle_upcoming()))
         .child(icon_button(s, "previous", "Previous", &icons::PREVIOUS, 17.0, ink).on_press(|s: &mut App| s.previous()))
@@ -60,7 +66,7 @@ fn transport(s: &App) -> El {
     let fraction = s.scrub.unwrap_or(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
     let shown = s.scrub.map_or(s.position, |f| f * s.duration);
     let seek = row().w_full().gap(10.0).center_y()
-        .child(text(clock(shown)).key("elapsed").font(SMALL).color(p.faint).w(40.0).align(rune::Align::End))
+        .child(text(clock(shown)).key("elapsed").font(FIGURE).color(p.faint).w(40.0).align(rune::Align::End))
         .child(slider(s, "seek", "Seek", fraction, |s, f, phase| match phase {
             Phase::Up => {
                 s.scrub = None;
@@ -68,10 +74,10 @@ fn transport(s: &App) -> El {
             }
             _ => s.scrub = Some(f),
         }).grow(1.0))
-        .child(text(clock(s.duration)).key("length").font(SMALL).color(p.faint).w(40.0));
+        .child(text(clock(s.duration)).key("length").font(FIGURE).color(p.faint).w(40.0));
     // The column is capped, so a growing row around it keeps the right-hand controls at the edge.
     row().grow(1.0).min_w(0.0).justify_center()
-        .child(col().key("transport").grow(1.0).min_w(0.0).max_w(640.0).gap(2.0).items_center().child(buttons).child(seek))
+        .child(col().key("transport").grow(1.0).min_w(0.0).max_w(640.0).gap(4.0).items_center().child(buttons).child(seek))
 }
 
 fn extras(s: &App) -> El {
