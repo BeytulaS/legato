@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ytm
+GenericName=Music Player
+Comment=Play YouTube Music
+Exec=ytm
+Icon=ytm
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=ytm

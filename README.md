@@ -1,0 +1,83 @@
+# ytm
+
+A small native YouTube Music client for everyday listening. It follows the Omarchy theme
+live, is drawn on the GPU with [Rune](https://github.com/anomalyco/rune), and plays through
+`mpv` and `yt-dlp`.
+
+It is not made, supported or endorsed by Google.
+
+## What it does
+
+- Search songs, albums, artists and playlists.
+- Album, playlist and artist pages.
+- A queue with shuffle and repeat. When the queue runs out, it carries on with what
+  YouTube Music would play next.
+- Start a radio from the current song.
+- Your library, liked songs and likes, once you sign in.
+- Media keys and the desktop's bar, through MPRIS.
+
+It leaves out uploads, playlist editing, lyrics, video, downloads and the home feed.
+
+## Install
+
+It needs `mpv`, `yt-dlp` and a Rust toolchain.
+
+```sh
+bin/install
+```
+
+This builds a release binary and installs `ytm`, its launcher entry and its icon under
+`~/.local`. `ytm some words` opens on a search for those words.
+
+## Signing in
+
+YouTube Music has no sign-in for other apps, so ytm uses your browser's session. Choose
+**Sign in** in the sidebar and follow the steps there: you copy the `Cookie` request header
+from a signed-in music.youtube.com tab and paste it in. The cookie is stored in
+`~/.config/ytm-native/cookie`, readable only by you. **Sign out** deletes it.
+
+Searching and playing work without signing in.
+
+## Keys
+
+| Key | Does |
+| --- | --- |
+| Space | Play or pause |
+| N / P | Next or previous track |
+| ← / → | Seek 5 seconds |
+| + / - | Volume |
+| L | Like the current song |
+| S | Shuffle what's queued |
+| R | Repeat: off, all, one |
+| Q | Show or hide the queue |
+| / or Ctrl+K | Search |
+| Backspace | Back |
+| Esc | Leave the search field |
+| ? | List these keys |
+| Ctrl+Q | Quit |
+
+## If playback stops working
+
+YouTube changes how streams are served from time to time, and `yt-dlp` follows. Update it:
+
+```sh
+omarchy-pkg-add yt-dlp
+```
+
+## Developing
+
+```sh
+cargo run                      # the window
+cargo test                     # unit and interface tests, no network
+cargo test -- --ignored live   # the same calls against YouTube Music and mpv, without sound
+```
+
+Every screen renders without a window, a network or an account, from made-up data:
+
+```sh
+cargo run -- --list-scenes
+cargo run -- --snap album.png --scene album
+```
+
+Rune is pre-release and pinned to one revision in `Cargo.toml`; its `[patch.crates-io]`
+entries must name the same revision.

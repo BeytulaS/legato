@@ -1,0 +1,67 @@
+//! ytm: a small native YouTube Music client that follows the Omarchy theme.
+
+mod api;
+mod app;
+mod art;
+mod fixtures;
+mod model;
+mod mpris;
+mod player;
+mod queue;
+mod settings;
+mod theme;
+mod ui;
+
+use rune::{AppSpec, ImageCache, Waker};
+
+use app::{App, Services};
+
+/// Runs once the window exists. A headless render stops after the image cache: it must not
+/// start mpv, touch the network or claim the MPRIS name.
+fn setup(s: &mut App, waker: Waker) {
+    s.art.start(ImageCache::new(waker.clone()));
+    if rune::tooling::headless_run().is_some() {
+        return;
+    }
+    let wake = move || waker();
+    s.services = Some(Services {
+        api: api::Api::spawn(wake.clone()),
+        player: player::Player::spawn(s.volume, wake.clone()),
+        theme: theme::watch(wake.clone()),
+        mpris: mpris::Mpris::spawn(wake),
+    });
+    if let Some(services) = &s.services {
+        services.mpris.volume(s.volume);
+    }
+    // `ytm some words` opens on a search for them.
+    let query = rune::extra_args().join(" ");
+    if !query.trim().is_empty() {
+        s.query.replace_text(query.trim());
+        s.run_search();
+    }
+}
+
+fn main() {
+    // Matches the .desktop file, so the launcher and Hyprland rules know the window.
+    rune::set_app_id("ytm");
+    // Drop the state on quit, which is what stops mpv and removes its socket.
+    rune::orderly_exit();
+    rune::run(AppSpec::<App> {
+        min_size: Some((820.0, 520.0)),
+        scenes: &[
+            ("empty", fixtures::empty),
+            ("search", fixtures::search),
+            ("album", fixtures::album),
+            ("artist", fixtures::artist),
+            ("library", fixtures::library),
+            ("queue", fixtures::queue),
+            ("sign-in", fixtures::sign_in),
+            ("help", fixtures::help),
+            ("light", fixtures::light),
+        ],
+        setup: Some(setup),
+        poll: Some(app::poll),
+        on_key: Some(app::on_key),
+        ..AppSpec::new("ytm", (1180.0, 760.0), App::new, ui::view)
+    });
+}

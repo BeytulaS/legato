@@ -1,0 +1,14 @@
+#!/bin/bash
+# Builds ytm and installs it for this user, so it shows up in the app launcher.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for tool in mpv yt-dlp; do
+  command -v "$tool" >/dev/null || { echo "ytm needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
+done
+
+cargo build --release
+install -Dm755 target/release/ytm "$HOME/.local/bin/ytm"
+install -Dm644 pkg/ytm.desktop "$HOME/.local/share/applications/ytm.desktop"
+install -Dm644 pkg/ytm.svg "$HOME/.local/share/icons/hicolor/scalable/apps/ytm.svg"
+echo "Installed ytm to ~/.local/bin. Open it from the launcher or run: ytm"

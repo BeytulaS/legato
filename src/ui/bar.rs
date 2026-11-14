@@ -1,0 +1,91 @@
+//! The now-playing bar: what is playing, the transport, the seek bar and the volume.
+
+use rune::{Cursor, El, Phase, col, icon, row, text};
+
+use super::icons;
+use super::parts::{SMALL, STRONG, art, icon_button, slider};
+use crate::app::{App, Playback};
+use crate::model::clock;
+use crate::queue::Repeat;
+
+pub fn view(s: &App) -> El {
+    let p = &s.pal;
+    row().key("bar").w_full().h(84.0).px(16.0).gap(16.0).center_y().fill(p.panel)
+        .child(now_playing(s))
+        .child(transport(s))
+        .child(extras(s))
+}
+
+fn now_playing(s: &App) -> El {
+    let p = &s.pal;
+    let side = row().key("now-playing").w_frac(0.28).min_w(200.0).gap(12.0).center_y();
+    let Some(track) = s.queue.current() else {
+        return side.child(text("Nothing playing").font(SMALL).color(p.faint));
+    };
+    let liked = track.liked;
+    let (glyph, ink) = if liked { (&icons::HEART_FULL, p.accent) } else { (&icons::HEART, p.dim) };
+    side.child(art(s, &track.thumb, 52.0, p.r(6.0)))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0)
+            .child(text(track.title.clone()).key("now-title").font(STRONG).color(p.text).truncate())
+            .child(text(track.artist.clone()).key("now-artist").font(SMALL).color(p.dim).truncate()))
+        .child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink)
+            .on_press(|s: &mut App| s.toggle_like()))
+}
+
+fn transport(s: &App) -> El {
+    let p = &s.pal;
+    let active = s.queue.current().is_some();
+    let ink = if active { p.text } else { p.faint };
+    let (repeat_glyph, repeat_ink) = match s.queue.repeat {
+        Repeat::Off => (&icons::REPEAT, p.dim),
+        Repeat::All => (&icons::REPEAT, p.accent),
+        Repeat::One => (&icons::REPEAT_ONE, p.accent),
+    };
+    let playing = matches!(s.playback, Playback::Playing | Playback::Loading);
+    let play = col().key("play").role("button").label(if playing { "Pause" } else { "Play" }.to_string())
+        .size(38.0, 38.0).radius(19.0).center().cursor(Cursor::Pointer).press_scale(0.94)
+        .fill(if active { p.accent } else { p.text.alpha(0.12) })
+        .opacity(if s.playback == Playback::Loading { 0.6 } else { 1.0 })
+        .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0).color(if active { p.on_accent } else { p.faint }))
+        .on_press(|s: &mut App| s.toggle_pause());
+    let buttons = row().gap(6.0).center_y()
+        .child(icon_button(s, "shuffle", "Shuffle the queue", &icons::SHUFFLE, 16.0, p.dim)
+            .on_press(|s: &mut App| s.queue.shuffle_upcoming()))
+        .child(icon_button(s, "previous", "Previous", &icons::PREVIOUS, 17.0, ink).on_press(|s: &mut App| s.previous()))
+        .child(play)
+        .child(icon_button(s, "next", "Next", &icons::NEXT, 17.0, ink).on_press(|s: &mut App| s.next()))
+        .child(icon_button(s, "repeat", "Repeat", repeat_glyph, 16.0, repeat_ink)
+            .on_press(|s: &mut App| s.queue.cycle_repeat()));
+
+    let fraction = s.scrub.unwrap_or(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
+    let shown = s.scrub.map_or(s.position, |f| f * s.duration);
+    let seek = row().w_full().gap(10.0).center_y()
+        .child(text(clock(shown)).key("elapsed").font(SMALL).color(p.faint).w(40.0).align(rune::Align::End))
+        .child(slider(s, "seek", "Seek", fraction, |s, f, phase| match phase {
+            Phase::Up => {
+                s.scrub = None;
+                s.seek(f * s.duration);
+            }
+            _ => s.scrub = Some(f),
+        }).grow(1.0))
+        .child(text(clock(s.duration)).key("length").font(SMALL).color(p.faint).w(40.0));
+    // The column is capped, so a growing row around it keeps the right-hand controls at the edge.
+    row().grow(1.0).min_w(0.0).justify_center()
+        .child(col().key("transport").grow(1.0).min_w(0.0).max_w(640.0).gap(2.0).items_center().child(buttons).child(seek))
+}
+
+fn extras(s: &App) -> El {
+    let p = &s.pal;
+    row().key("extras").w_frac(0.28).min_w(200.0).gap(4.0).center_y().justify_end()
+        .child(icon_button(s, "radio", "Start radio from this song", &icons::RADIO, 16.0, p.dim)
+            .on_press(|s: &mut App| s.start_radio()))
+        .child(icon_button(s, "queue-button", "Queue", &icons::QUEUE, 16.0, if s.show_queue { p.accent } else { p.dim })
+            .on_press(|s: &mut App| s.show_queue = !s.show_queue))
+        .child(icon(&icons::VOLUME, 16.0).color(p.dim).ml(6.0))
+        .child(slider(s, "volume", "Volume", s.volume / 100.0, |s, f, phase| {
+            s.set_volume(f * 100.0);
+            if phase == Phase::Up {
+                crate::settings::save_volume(s.volume);
+            }
+        }).w(96.0).ml(6.0))
+}

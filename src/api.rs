@@ -1,0 +1,534 @@
+//! YouTube Music's catalogue and library through `ytmapi-rs`, on a worker thread. The window
+//! sends a [`Request`] and later finds a [`Reply`] in `Api::replies`.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use futures::TryStreamExt;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{RwLock, Semaphore};
+use ytmapi_rs::YtMusic;
+use ytmapi_rs::auth::noauth::NoAuthToken;
+use ytmapi_rs::auth::{AuthToken, BrowserToken};
+use ytmapi_rs::common::{AlbumID, ArtistChannelID, LikeStatus, PlaylistID, Thumbnail, VideoID, YoutubeID};
+use ytmapi_rs::parse::{ParsedSongArtist, PlaylistItem, SearchResultPlaylist};
+use ytmapi_rs::query::GetPlaylistTracksQuery;
+
+use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track};
+
+#[derive(Debug)]
+pub enum Request {
+    /// The `Cookie` header of a signed-in music.youtube.com request.
+    SignIn(String),
+    SignOut,
+    Search(String),
+    Library,
+    Collection(Kind, String),
+    Artist(String),
+    /// The tracks YouTube Music would play after this one.
+    Radio(String),
+    Rate(String, bool),
+    Art(String),
+}
+
+type Res<T> = Result<T, String>;
+
+#[derive(Debug)]
+pub enum Reply {
+    /// Whether an account is signed in, at launch and after each sign-in or sign-out.
+    Auth(Res<bool>),
+    Search(String, Res<SearchResults>),
+    Library(Res<Library>),
+    Collection(String, Res<Collection>),
+    Artist(String, Res<Artist>),
+    Radio(String, Res<Vec<Track>>),
+    Rated(String, bool, Res<()>),
+    Art(String, Option<Vec<u8>>),
+}
+
+pub struct Api {
+    requests: UnboundedSender<Request>,
+    pub replies: Receiver<Reply>,
+}
+
+impl Api {
+    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Api {
+        let (requests, mut request_rx) = unbounded_channel::<Request>();
+        let (reply_tx, replies) = channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+            let Ok(runtime) = runtime else { return };
+            runtime.block_on(async move {
+                let worker = Arc::new(Worker {
+                    client: RwLock::new(Client::None),
+                    http: reqwest::Client::new(),
+                    art: Semaphore::new(6),
+                    replies: reply_tx,
+                    wake: Box::new(wake),
+                });
+                worker.reply(Reply::Auth(worker.connect().await));
+                while let Some(request) = request_rx.recv().await {
+                    let worker = worker.clone();
+                    tokio::spawn(async move { worker.handle(request).await });
+                }
+            });
+        });
+        Api { requests, replies }
+    }
+
+    pub fn send(&self, request: Request) {
+        let _ = self.requests.send(request);
+    }
+}
+
+#[derive(Clone)]
+enum Client {
+    None,
+    Anonymous(YtMusic<NoAuthToken>),
+    SignedIn(YtMusic<BrowserToken>),
+}
+
+/// Runs the same call on whichever client there is; almost every query works signed out.
+macro_rules! with_client {
+    ($client:expr, |$yt:ident| $call:expr) => {
+        match $client {
+            Client::SignedIn($yt) => $call,
+            Client::Anonymous($yt) => $call,
+            Client::None => Err("Not connected to YouTube Music. Check the network and restart.".to_string()),
+        }
+    };
+}
+
+struct Worker {
+    client: RwLock<Client>,
+    http: reqwest::Client,
+    art: Semaphore,
+    replies: Sender<Reply>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Worker {
+    fn reply(&self, reply: Reply) {
+        if self.replies.send(reply).is_ok() {
+            (self.wake)();
+        }
+    }
+
+    /// Signs in with the saved cookie when there is one, otherwise connects signed out.
+    async fn connect(&self) -> Res<bool> {
+        let saved = cookie_path().and_then(|p| std::fs::read_to_string(p).ok()).filter(|c| !c.trim().is_empty());
+        if let Some(cookie) = saved {
+            match YtMusic::from_cookie(cookie).await {
+                Ok(yt) => {
+                    *self.client.write().await = Client::SignedIn(yt);
+                    return Ok(true);
+                }
+                Err(e) => {
+                    self.connect_anonymous().await?;
+                    return Err(format!("The saved sign-in no longer works ({e}). Sign in again."));
+                }
+            }
+        }
+        self.connect_anonymous().await.map(|_| false)
+    }
+
+    async fn connect_anonymous(&self) -> Res<()> {
+        let yt = anonymous().await.map_err(|e| format!("Couldn't reach YouTube Music: {e}"))?;
+        *self.client.write().await = Client::Anonymous(yt);
+        Ok(())
+    }
+
+    async fn sign_in(&self, cookie: String) -> Res<bool> {
+        let yt = YtMusic::from_cookie(&cookie).await.map_err(|e| format!("That cookie didn't work: {e}"))?;
+        // A cookie from a signed-out browser parses fine, so ask for something only an account has.
+        yt.get_library_playlists().await.map_err(|e| format!("That cookie isn't signed in to YouTube Music: {e}"))?;
+        save_cookie(&cookie).map_err(|e| format!("Signed in, but couldn't save the cookie: {e}"))?;
+        *self.client.write().await = Client::SignedIn(yt);
+        Ok(true)
+    }
+
+    async fn handle(&self, request: Request) {
+        let client = self.client.read().await.clone();
+        let reply = match request {
+            Request::SignIn(cookie) => Reply::Auth(self.sign_in(cookie).await),
+            Request::SignOut => {
+                if let Some(path) = cookie_path() {
+                    let _ = std::fs::remove_file(path);
+                }
+                Reply::Auth(self.connect_anonymous().await.map(|_| false))
+            }
+            Request::Search(query) => {
+                let found = with_client!(&client, |yt| search(yt, &query).await);
+                Reply::Search(query, found)
+            }
+            Request::Library => Reply::Library(match &client {
+                Client::SignedIn(yt) => library(yt).await,
+                _ => Err("Sign in to see your library.".into()),
+            }),
+            Request::Collection(Kind::Album, id) => {
+                let album = with_client!(&client, |yt| album(yt, &id).await);
+                Reply::Collection(id, album)
+            }
+            Request::Collection(_, id) => {
+                let playlist = with_client!(&client, |yt| playlist(yt, &id).await);
+                Reply::Collection(id, playlist)
+            }
+            Request::Artist(id) => {
+                let artist = with_client!(&client, |yt| artist(yt, &id).await);
+                Reply::Artist(id, artist)
+            }
+            Request::Radio(id) => {
+                let tracks = with_client!(&client, |yt| radio(yt, &id).await);
+                Reply::Radio(id, tracks)
+            }
+            Request::Rate(id, liked) => {
+                let status = if liked { LikeStatus::Liked } else { LikeStatus::Indifferent };
+                let done = match &client {
+                    Client::SignedIn(yt) => yt.rate_song(VideoID::from_raw(id.as_str()), status).await.map_err(text),
+                    _ => Err("Sign in to like songs.".into()),
+                };
+                Reply::Rated(id, liked, done)
+            }
+            Request::Art(url) => {
+                let bytes = self.fetch(&url).await;
+                Reply::Art(url, bytes)
+            }
+        };
+        self.reply(reply);
+    }
+
+    async fn fetch(&self, url: &str) -> Option<Vec<u8>> {
+        let _permit = self.art.acquire().await.ok()?;
+        let response = self.http.get(url).send().await.ok()?.error_for_status().ok()?;
+        Some(response.bytes().await.ok()?.to_vec())
+    }
+}
+
+/// A signed-out client. In Europe YouTube sends a browser with no consent cookie to its consent
+/// page instead of the site; `SOCS=CAI` is the cookie that page sets for "reject all".
+async fn anonymous() -> ytmapi_rs::Result<YtMusic<NoAuthToken>> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::COOKIE, reqwest::header::HeaderValue::from_static("SOCS=CAI"));
+    let http = reqwest::Client::builder().default_headers(headers).http2_max_header_list_size(64 * 1024).build()?;
+    ytmapi_rs::YtMusicBuilder::new_with_client(ytmapi_rs::Client::new_from_reqwest_client(http)).build().await
+}
+
+fn text(e: ytmapi_rs::Error) -> String {
+    e.to_string()
+}
+
+fn cookie_path() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("ytm-native/cookie"))
+}
+
+/// The cookie is the account, so only the user may read the file.
+fn save_cookie(cookie: &str) -> std::io::Result<()> {
+    let path = cookie_path().ok_or_else(|| std::io::Error::other("no config directory"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, cookie.trim())?;
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(temp, path)
+}
+
+/// The smallest thumbnail at least `want` pixels wide, else the largest there is.
+fn thumb(thumbnails: &[Thumbnail], want: u64) -> Option<String> {
+    let enough = thumbnails.iter().filter(|t| t.width >= want).min_by_key(|t| t.width);
+    enough.or_else(|| thumbnails.iter().max_by_key(|t| t.width)).map(|t| resized(&t.url, want))
+}
+
+/// Google's image host sizes a picture by a `=w60-h60` suffix; ask for the size that draws sharp.
+fn resized(url: &str, want: u64) -> String {
+    match url.rsplit_once("=w") {
+        Some((base, size)) if url.contains("googleusercontent.com") && size.contains("-h") => {
+            let rest = size.split_once('-').and_then(|(_, h)| h.split_once('-')).map_or(String::new(), |(_, r)| format!("-{r}"));
+            format!("{base}=w{want}-h{want}{rest}")
+        }
+        _ => url.to_string(),
+    }
+}
+
+const ROW: u64 = 120;
+const CARD: u64 = 360;
+const HERO: u64 = 544;
+
+fn names(artists: &[ParsedSongArtist]) -> String {
+    artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn joined(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.trim().is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults> {
+    let (songs, albums, artists, playlists) =
+        tokio::join!(yt.search_songs(query), yt.search_albums(query), yt.search_artists(query), yt.search_playlists(query));
+    // One failed section shouldn't hide the others; only a search with nothing to show is an error.
+    let songs = songs.map_err(text);
+    let results = SearchResults {
+        songs: songs.clone().unwrap_or_default().into_iter().map(|s| Track {
+            id: s.video_id.get_raw().to_string(),
+            title: s.title,
+            artist: s.artist,
+            album: s.album.map(|a| a.name),
+            duration: s.duration,
+            thumb: thumb(&s.thumbnails, ROW),
+            liked: false,
+        }).collect(),
+        albums: albums.unwrap_or_default().into_iter().map(|a| Item {
+            kind: Kind::Album,
+            id: a.album_id.get_raw().to_string(),
+            subtitle: joined(&[&a.artist, &a.year]),
+            title: a.title,
+            thumb: thumb(&a.thumbnails, CARD),
+        }).collect(),
+        artists: artists.unwrap_or_default().into_iter().map(|a| Item {
+            kind: Kind::Artist,
+            id: a.browse_id.get_raw().to_string(),
+            title: a.artist,
+            subtitle: a.subscribers.unwrap_or_default(),
+            thumb: thumb(&a.thumbnails, CARD),
+        }).collect(),
+        playlists: playlists.unwrap_or_default().into_iter().filter_map(|p| match p {
+            SearchResultPlaylist::Featured(p) => Some((p.playlist_id, p.title, joined(&[&p.author, &p.songs]), p.thumbnails)),
+            SearchResultPlaylist::Community(p) => Some((p.playlist_id, p.title, joined(&[&p.author, &p.views]), p.thumbnails)),
+            _ => None,
+        }).map(|(id, title, subtitle, thumbs)| Item {
+            kind: Kind::Playlist,
+            id: id.get_raw().to_string(),
+            title,
+            subtitle,
+            thumb: thumb(&thumbs, CARD),
+        }).collect(),
+    };
+    match songs {
+        Err(e) if results == SearchResults::default() => Err(e),
+        _ => Ok(results),
+    }
+}
+
+async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
+    let (playlists, albums, artists) =
+        tokio::join!(yt.get_library_playlists(), yt.get_library_albums(), yt.get_library_artist_subscriptions());
+    Ok(Library {
+        playlists: playlists.map_err(text)?.into_iter().filter(|p| p.playlist_id.get_raw().trim_start_matches("VL") != LIKED).map(|p| Item {
+            kind: Kind::Playlist,
+            id: p.playlist_id.get_raw().to_string(),
+            title: p.title,
+            subtitle: joined(&[&p.author, &p.tracks]),
+            thumb: thumb(&p.thumbnails, CARD),
+        }).collect(),
+        albums: albums.unwrap_or_default().into_iter().map(|a| Item {
+            kind: Kind::Album,
+            id: a.album_id.get_raw().to_string(),
+            subtitle: joined(&[&a.artist, &a.year]),
+            title: a.title,
+            thumb: thumb(&a.thumbnails, CARD),
+        }).collect(),
+        artists: artists.unwrap_or_default().into_iter().map(|a| Item {
+            kind: Kind::Artist,
+            id: a.channel_id.get_raw().to_string(),
+            title: a.name,
+            subtitle: a.subscribers,
+            thumb: thumb(&a.thumbnails, CARD),
+        }).collect(),
+    })
+}
+
+async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
+    let album = yt.get_album(AlbumID::from_raw(id)).await.map_err(text)?;
+    let artist = names(&album.artists);
+    let art = thumb(&album.thumbnails, ROW);
+    let tracks = album.tracks.into_iter().map(|t| Track {
+        id: t.video_id.get_raw().to_string(),
+        title: t.title,
+        artist: artist.clone(),
+        album: Some(album.title.clone()),
+        duration: t.duration,
+        thumb: art.clone(),
+        liked: t.like_status == LikeStatus::Liked,
+    }).collect();
+    Ok(Collection {
+        kind: Kind::Album,
+        id: id.to_string(),
+        subtitle: joined(&[&artist, &album.year, album.track_count_text.as_deref().unwrap_or(""), &album.duration]),
+        title: album.title,
+        thumb: thumb(&album.thumbnails, HERO),
+        tracks,
+    })
+}
+
+fn playlist_track(item: PlaylistItem) -> Option<Track> {
+    match item {
+        PlaylistItem::Song(s) if s.is_available => Some(Track {
+            id: s.video_id.get_raw().to_string(),
+            title: s.title,
+            artist: names(&s.artists),
+            album: Some(s.album.name),
+            duration: s.duration,
+            thumb: thumb(&s.thumbnails, ROW),
+            liked: s.like_status == LikeStatus::Liked,
+        }),
+        PlaylistItem::Video(v) if v.is_available => Some(Track {
+            id: v.video_id.get_raw().to_string(),
+            title: v.title,
+            artist: v.channel_name,
+            album: None,
+            duration: v.duration,
+            thumb: thumb(&v.thumbnails, ROW),
+            liked: v.like_status == LikeStatus::Liked,
+        }),
+        PlaylistItem::UploadSong(u) => Some(Track {
+            id: u.video_id.get_raw().to_string(),
+            title: u.title,
+            artist: u.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+            album: u.album.map(|a| a.name),
+            duration: u.duration,
+            thumb: thumb(&u.thumbnails, ROW),
+            liked: u.like_status == LikeStatus::Liked,
+        }),
+        _ => None,
+    }
+}
+
+/// Every page of a playlist, up to a size no one scrolls past.
+async fn playlist_tracks<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
+    let query = GetPlaylistTracksQuery::new(PlaylistID::from_raw(id));
+    let mut pages = std::pin::pin!(yt.stream(&query));
+    let mut tracks = Vec::new();
+    while tracks.len() < 5000 {
+        match pages.try_next().await {
+            Ok(Some(page)) => tracks.extend(page.into_iter().filter_map(playlist_track)),
+            Ok(None) => break,
+            // A later page failing still leaves the pages that loaded.
+            Err(_) if !tracks.is_empty() => break,
+            Err(e) => return Err(text(e)),
+        }
+    }
+    Ok(tracks)
+}
+
+async fn playlist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
+    let (details, tracks) = tokio::join!(yt.get_playlist_details(PlaylistID::from_raw(id)), playlist_tracks(yt, id));
+    let tracks = tracks?;
+    let (title, subtitle, art) = match details {
+        Ok(d) => (d.title, joined(&[&d.author, &d.track_count_text, &d.duration]), thumb(&d.thumbnails, HERO)),
+        // The liked-songs playlist has tracks but no details page.
+        Err(_) if id == LIKED => ("Liked songs".to_string(), format!("{} songs", tracks.len()), None),
+        Err(_) => ("Playlist".to_string(), format!("{} songs", tracks.len()), None),
+    };
+    Ok(Collection { kind: Kind::Playlist, id: id.to_string(), title, subtitle, thumb: art, tracks })
+}
+
+async fn artist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Artist> {
+    let artist = yt.get_artist(ArtistChannelID::from_raw(id)).await.map_err(text)?;
+    let releases = artist.top_releases;
+    // The artist page lists its top songs without artwork or durations; the playlist behind
+    // "Show all" has both.
+    let mut songs = Vec::new();
+    if let Some(top) = &releases.songs {
+        let all = yt.get_playlist_tracks(PlaylistID::from_raw(top.browse_id.get_raw())).await;
+        songs = all.unwrap_or_default().into_iter().filter_map(playlist_track).collect();
+        if songs.is_empty() {
+            songs = top.results.iter().map(|s| Track {
+                id: s.video_id.get_raw().to_string(),
+                title: s.title.clone(),
+                artist: names(&s.artists),
+                album: Some(s.album.name.clone()),
+                duration: String::new(),
+                thumb: None,
+                liked: s.like_status == LikeStatus::Liked,
+            }).collect();
+        }
+    }
+    let items = |albums: Option<ytmapi_rs::parse::GetArtistAlbums>| -> Vec<Item> {
+        albums.map(|a| a.results).unwrap_or_default().into_iter().map(|a| Item {
+            kind: Kind::Album,
+            id: a.album_id.get_raw().to_string(),
+            title: a.title,
+            subtitle: a.year,
+            thumb: thumb(&a.thumbnails, CARD),
+        }).collect()
+    };
+    Ok(Artist {
+        id: id.to_string(),
+        name: artist.name,
+        subtitle: artist.subscribers.map(|s| format!("{s} subscribers")).unwrap_or_default(),
+        thumb: thumb(&artist.thumbnails, HERO),
+        songs,
+        albums: items(releases.albums),
+        singles: items(releases.singles),
+    })
+}
+
+async fn radio<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
+    let tracks = yt.get_watch_playlist_from_video_id(VideoID::from_raw(id)).await.map_err(text)?;
+    Ok(tracks.into_iter().map(|t| Track {
+        id: t.video_id.get_raw().to_string(),
+        title: t.title,
+        artist: t.author,
+        album: None,
+        duration: t.duration,
+        thumb: thumb(&t.thumbnails, ROW),
+        liked: false,
+    }).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(width: u64, url: &str) -> Thumbnail {
+        Thumbnail { width, height: width, url: url.to_string() }
+    }
+
+    #[test]
+    fn picks_the_smallest_thumbnail_that_is_big_enough() {
+        let thumbs = [t(60, "a"), t(120, "b"), t(544, "c")];
+        assert_eq!(thumb(&thumbs, 100).as_deref(), Some("b"));
+        assert_eq!(thumb(&thumbs, 1000).as_deref(), Some("c"));
+        assert_eq!(thumb(&[], 100), None);
+    }
+
+    #[test]
+    fn asks_googles_image_host_for_the_size_it_draws() {
+        let url = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj";
+        assert_eq!(resized(url, 120), "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj");
+        assert_eq!(resized("https://i.ytimg.com/vi/x/hq720.jpg", 120), "https://i.ytimg.com/vi/x/hq720.jpg");
+    }
+
+    /// Talks to YouTube Music itself, signed out: `cargo test -- --ignored live`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn live_search_album_artist_and_radio() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let yt = anonymous().await.unwrap();
+            let found = search(&yt, "daft punk discovery").await.unwrap();
+            println!("songs {} albums {} artists {} playlists {}", found.songs.len(), found.albums.len(), found.artists.len(), found.playlists.len());
+            assert!(!found.songs.is_empty() && !found.albums.is_empty() && !found.artists.is_empty());
+            println!("first song: {:?}", found.songs[0]);
+
+            let album = album(&yt, &found.albums[0].id).await.unwrap();
+            println!("album: {} / {} / {} tracks / {:?}", album.title, album.subtitle, album.tracks.len(), album.thumb);
+            assert!(!album.tracks.is_empty());
+
+            let artist = artist(&yt, &found.artists[0].id).await.unwrap();
+            println!("artist: {} / {} / {} songs / {} albums / {} singles", artist.name, artist.subtitle, artist.songs.len(), artist.albums.len(), artist.singles.len());
+            println!("artist song: {:?}", artist.songs.first());
+
+            let radio = radio(&yt, &found.songs[0].id).await.unwrap();
+            println!("radio: {} tracks, second: {:?}", radio.len(), radio.get(1));
+            assert!(radio.len() > 5);
+
+            if let Some(p) = found.playlists.first() {
+                let playlist = playlist(&yt, &p.id).await;
+                println!("playlist {}: {:?}", p.id, playlist.map(|c| (c.title, c.subtitle, c.tracks.len())));
+            }
+        });
+    }
+}

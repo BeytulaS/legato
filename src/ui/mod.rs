@@ -1,0 +1,222 @@
+//! The window: a sidebar, the page for the current route, an optional queue, and the
+//! now-playing bar under all three.
+
+mod bar;
+mod icons;
+mod pages;
+mod parts;
+
+use rune::{Cursor, Cx, El, ScrollSpec, col, el, icon, row, spacer, text};
+
+use crate::app::{App, Route, Source};
+use crate::model::{Kind, LIKED};
+use parts::{BODY, CAPS, H2, SMALL, track_list};
+
+pub fn view(s: &App, _: &mut Cx<App>) -> El {
+    let p = &s.pal;
+    let mut body = row().w_full().grow(1.0).min_h(0.0).child(sidebar(s)).child(pages::main(s));
+    if s.show_queue {
+        body = body.child(queue(s));
+    }
+    let mut root = col().w_full().h_full().fill(p.bg).child(body);
+    if let Some((message, _)) = &s.notice {
+        root = root.child(
+            row().key("notice").w_full().px(20.0).py(10.0).gap(10.0).center_y().fill(p.raised)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(p.red))
+                .child(text(message.clone()).font(BODY).color(p.text).grow(1.0))
+                .child(text("Dismiss").key("dismiss").font(SMALL).color(p.dim).cursor(Cursor::Pointer)
+                    .on_press(|s: &mut App| s.notice = None)),
+        );
+    }
+    root = root.child(bar::view(s));
+    if s.show_help {
+        root = root.child(help(s));
+    }
+    root
+}
+
+fn nav_row(s: &App, key: &'static str, label: &str, glyph: &'static rune::Icon, on: bool) -> El {
+    let p = &s.pal;
+    row().key(key).h(36.0).px(10.0).gap(12.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
+        .fill(if on { p.text.alpha(0.09) } else { rune::Color::TRANSPARENT })
+        .hover(p.text.alpha(0.06))
+        .child(icon(glyph, 17.0).color(if on { p.accent } else { p.dim }))
+        .child(text(label.to_string()).font(BODY).color(if on { p.text } else { p.dim }))
+}
+
+fn sidebar(s: &App) -> El {
+    let p = &s.pal;
+    let liked = Route::Collection(Kind::Playlist, LIKED.into());
+    let mut nav = col().gap(2.0)
+        .child(nav_row(s, "nav-search", "Search", &icons::SEARCH, s.route == Route::Search)
+            .on_press(|s: &mut App| s.go(Route::Search)));
+    if s.signed_in {
+        nav = nav
+            .child(nav_row(s, "nav-library", "Library", &icons::LIBRARY, s.route == Route::Library)
+                .on_press(|s: &mut App| s.go(Route::Library)))
+            .child(nav_row(s, "nav-liked", "Liked songs", &icons::HEART, s.route == liked)
+                .on_press(|s: &mut App| s.go(Route::Collection(Kind::Playlist, LIKED.into()))));
+    }
+
+    let mut playlists = col().key("sidebar-playlists").gap(1.0);
+    for (i, item) in s.library.ready().map_or(&[][..], |l| &l.playlists).iter().enumerate() {
+        let on = s.route == Route::Collection(Kind::Playlist, item.id.clone());
+        let open = item.clone();
+        playlists = playlists.child(
+            row().key(format!("sidebar-playlist-{i}")).h(32.0).px(10.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
+                .fill(if on { p.text.alpha(0.09) } else { rune::Color::TRANSPARENT })
+                .hover(p.text.alpha(0.06))
+                .child(text(item.title.clone()).font(BODY).color(if on { p.text } else { p.dim }).truncate().grow(1.0).min_w(0.0))
+                .on_press(move |s: &mut App| s.open(&open)),
+        );
+    }
+
+    let account = if s.signed_in {
+        nav_row(s, "sign-out", "Sign out", &icons::USER, false).on_press(|s: &mut App| s.sign_out())
+    } else {
+        nav_row(s, "sign-in", "Sign in", &icons::USER, s.route == Route::SignIn).on_press(|s: &mut App| s.go(Route::SignIn))
+    };
+
+    let mut side = col().key("sidebar").w(228.0).h_full().padding(12.0).gap(14.0).fill(p.panel)
+        .child(row().h(32.0).px(10.0).gap(10.0).center_y()
+            .child(icon(&icons::NOTE, 18.0).color(p.accent))
+            .child(text("ytm").font(H2).color(p.text)))
+        .child(nav);
+    if s.signed_in {
+        side = side
+            .child(text("PLAYLISTS").font(CAPS).color(p.faint).px(10.0))
+            .child(col().key("sidebar-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(playlists));
+    } else {
+        side = side.child(spacer());
+    }
+    side.child(account)
+}
+
+fn queue(s: &App) -> El {
+    let p = &s.pal;
+    let count = s.queue.tracks.len();
+    let body = if count == 0 {
+        col().grow(1.0).center().child(text("Nothing queued").font(BODY).color(p.faint))
+    } else {
+        track_list(s, Source::Queue, "queue".into(), None)
+    };
+    col().key("queue").w(340.0).h_full().fill(p.panel)
+        .child(row().h(56.0).px(20.0).center_y().gap(8.0)
+            .child(text("Queue").font(H2).color(p.text))
+            .child(spacer())
+            .child(text(format!("{count} songs")).font(SMALL).color(p.faint)))
+        .child(body)
+}
+
+const KEYS: [(&str, &str); 13] = [
+    ("Space", "Play or pause"),
+    ("N  /  P", "Next or previous track"),
+    ("←  /  →", "Seek 5 seconds"),
+    ("+  /  -", "Volume"),
+    ("L", "Like the current song"),
+    ("S", "Shuffle what's queued"),
+    ("R", "Repeat: off, all, one"),
+    ("Q", "Show or hide the queue"),
+    ("/  or  Ctrl+K", "Search"),
+    ("Backspace", "Back"),
+    ("Esc", "Leave the search field"),
+    ("?", "This list"),
+    ("Ctrl+Q", "Quit"),
+];
+
+fn help(s: &App) -> El {
+    let p = &s.pal;
+    let mut list = col().gap(10.0);
+    for (keys, what) in KEYS {
+        list = list.child(row().gap(16.0).center_y()
+            .child(text(keys).font(SMALL.mono()).color(p.accent).w(120.0))
+            .child(text(what).font(BODY).color(p.text)));
+    }
+    let card = col().key("help-card").w(380.0).padding(24.0).gap(18.0).radius(p.r(12.0)).fill(p.raised).border(1.0, p.line)
+        .child(text("Keyboard").font(H2).color(p.text))
+        .child(list);
+    col().key("help").absolute(0.0, 0.0).w_full().h_full().center().fill(rune::Color::BLACK.alpha(0.55))
+        .on_press(|s: &mut App| s.show_help = false)
+        .child(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::view;
+    use crate::app::{App, Playback, Route};
+    use crate::fixtures;
+    use crate::model::Kind;
+
+    fn runtime(scene: fn(&mut App)) -> Runtime<App> {
+        let mut app = App::new();
+        scene(&mut app);
+        let mut rt = Runtime::new(app, view, (1180.0, 1400.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        rt
+    }
+
+    fn click(rt: &mut Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn pressing_a_search_result_plays_it_alone() {
+        let mut rt = runtime(fixtures::search);
+        click(&mut rt, "song-3");
+        assert_eq!(rt.state.queue.tracks.len(), 1);
+        assert_eq!(rt.state.queue.current().unwrap().title, "Goldenrod");
+        assert_eq!(rt.state.playback, Playback::Loading);
+    }
+
+    #[test]
+    fn play_on_an_album_queues_it_from_the_top_and_next_moves_on() {
+        let mut rt = runtime(fixtures::album);
+        click(&mut rt, "play-all");
+        assert_eq!(rt.state.queue.tracks.len(), 10);
+        assert_eq!(rt.state.queue.current, Some(0));
+        click(&mut rt, "next");
+        assert_eq!(rt.state.queue.current, Some(1));
+        click(&mut rt, "repeat");
+        assert_eq!(rt.state.queue.repeat, crate::queue::Repeat::All);
+    }
+
+    #[test]
+    fn a_card_opens_its_page_and_back_returns() {
+        let mut rt = runtime(fixtures::search);
+        click(&mut rt, "artist-0");
+        assert_eq!(rt.state.route, Route::Artist("Artist-0".into()));
+        click(&mut rt, "back");
+        assert_eq!(rt.state.route, Route::Search);
+        click(&mut rt, "nav-liked");
+        assert_eq!(rt.state.route, Route::Collection(Kind::Playlist, "LM".into()));
+    }
+
+    #[test]
+    fn the_queue_button_and_the_heart_work_from_the_bar() {
+        let mut rt = runtime(fixtures::album);
+        click(&mut rt, "queue-button");
+        assert!(rt.state.show_queue);
+        let liked = rt.state.queue.current().unwrap().liked;
+        click(&mut rt, "like");
+        assert_eq!(rt.state.queue.current().unwrap().liked, !liked);
+    }
+
+    #[test]
+    fn dragging_the_seek_bar_scrubs_and_seeks_on_release() {
+        let mut rt = runtime(fixtures::album);
+        let ([x, y, w, _], _) = rt.presented("seek").unwrap();
+        rt.pointer_down(x + w * 0.5, y + 9.0);
+        rt.frame(1.0 / 60.0);
+        let held = rt.state.scrub.expect("the bar holds the knob while pressed");
+        assert!((held - 0.5).abs() < 0.02, "{held}");
+        rt.pointer_up(x + w * 0.5, y + 9.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.scrub, None);
+        assert!((rt.state.position - 122.5).abs() < 4.0, "{}", rt.state.position);
+    }
+}

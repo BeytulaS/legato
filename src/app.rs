@@ -1,0 +1,727 @@
+//! The app's state and everything that changes it: navigation, the queue, playback, and the
+//! replies that arrive from the API worker and from mpv.
+
+use std::ops::Range;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use rune::{Key, KeyEvent, TextEdit, Tx};
+
+use crate::api::{Api, Reply, Request};
+use crate::art::Art;
+use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track, seconds};
+use crate::mpris::{Control, Mpris};
+use crate::player::{Event, Player};
+use crate::queue::Queue;
+use crate::theme::Palette;
+
+pub enum Load<T> {
+    Idle,
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Load::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn ready_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Load::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn from(result: Result<T, String>) -> Load<T> {
+        match result {
+            Ok(value) => Load::Ready(value),
+            Err(e) => Load::Failed(e),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    Search,
+    Library,
+    Collection(Kind, String),
+    Artist(String),
+    SignIn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Playback {
+    Stopped,
+    /// Waiting for yt-dlp and the first audio.
+    Loading,
+    Playing,
+    Paused,
+}
+
+/// The list a track row sits in, so pressing it queues its neighbours too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Search,
+    Collection,
+    Artist,
+    Queue,
+}
+
+/// What only a real window has. Headless renders run without them.
+pub struct Services {
+    pub api: Api,
+    pub player: Player,
+    pub theme: Receiver<Palette>,
+    pub mpris: Mpris,
+}
+
+pub struct App {
+    pub pal: Palette,
+    pub route: Route,
+    pub back: Vec<Route>,
+    pub query: TextEdit,
+    /// When to run the search the user is still typing.
+    search_due: Option<Instant>,
+    /// The query `search` holds or is loading results for.
+    pub searched: String,
+    pub search: Load<SearchResults>,
+    pub signed_in: bool,
+    pub library: Load<Library>,
+    pub collection: Load<Collection>,
+    pub artist: Load<Artist>,
+    pub queue: Queue,
+    pub playback: Playback,
+    pub position: f64,
+    pub duration: f64,
+    /// Where the seek bar's knob is held while it is dragged, 0 to 1.
+    pub scrub: Option<f64>,
+    pub volume: f64,
+    pub show_queue: bool,
+    pub show_help: bool,
+    pub cookie: TextEdit,
+    pub signing_in: bool,
+    pub notice: Option<(String, Instant)>,
+    pub art: Art,
+    pub services: Option<Services>,
+}
+
+const NOTICE: Duration = Duration::from_secs(6);
+
+impl App {
+    pub fn new() -> App {
+        App {
+            pal: crate::theme::load(),
+            route: Route::Search,
+            back: Vec::new(),
+            query: TextEdit::new(""),
+            search_due: None,
+            searched: String::new(),
+            search: Load::Idle,
+            signed_in: false,
+            library: Load::Idle,
+            collection: Load::Idle,
+            artist: Load::Idle,
+            queue: Queue::default(),
+            playback: Playback::Stopped,
+            position: 0.0,
+            duration: 0.0,
+            scrub: None,
+            volume: crate::settings::load_volume(),
+            show_queue: false,
+            show_help: false,
+            cookie: TextEdit::new("").secure(),
+            signing_in: false,
+            notice: None,
+            art: Art::default(),
+            services: None,
+        }
+    }
+
+    fn request(&self, request: Request) {
+        if let Some(services) = &self.services {
+            services.api.send(request);
+        }
+    }
+
+    fn want_art<'a>(&mut self, urls: impl IntoIterator<Item = &'a Option<String>>) {
+        for url in urls.into_iter().flatten() {
+            if self.art.claim(url) {
+                self.request(Request::Art(url.clone()));
+            }
+        }
+    }
+
+    pub fn tracks(&self, source: Source) -> &[Track] {
+        match source {
+            Source::Search => self.search.ready().map_or(&[], |r| &r.songs),
+            Source::Collection => self.collection.ready().map_or(&[], |c| &c.tracks),
+            Source::Artist => self.artist.ready().map_or(&[], |a| &a.songs),
+            Source::Queue => &self.queue.tracks,
+        }
+    }
+
+    /// Fetches artwork for the rows a list is showing, and a screenful either side.
+    pub fn want_rows(&mut self, source: Source, rows: Range<usize>) {
+        let tracks = self.tracks(source);
+        let range = rows.start.saturating_sub(12)..(rows.end + 12).min(tracks.len());
+        let urls: Vec<Option<String>> = tracks.get(range).unwrap_or_default().iter().map(|t| t.thumb.clone()).collect();
+        self.want_art(&urls);
+    }
+
+    // Navigation.
+
+    pub fn go(&mut self, route: Route) {
+        if route == self.route {
+            return;
+        }
+        let from = std::mem::replace(&mut self.route, route);
+        self.back.push(from);
+        self.back.truncate(50);
+        self.load_route();
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(route) = self.back.pop() {
+            self.route = route;
+            self.load_route();
+        }
+    }
+
+    pub fn open(&mut self, item: &Item) {
+        self.go(match item.kind {
+            Kind::Artist => Route::Artist(item.id.clone()),
+            kind => Route::Collection(kind, item.id.clone()),
+        });
+    }
+
+    fn load_route(&mut self) {
+        match self.route.clone() {
+            Route::Collection(kind, id) => {
+                if self.collection.ready().is_none_or(|c| c.id != id) {
+                    self.collection = Load::Loading;
+                    self.request(Request::Collection(kind, id));
+                }
+            }
+            Route::Artist(id) => {
+                if self.artist.ready().is_none_or(|a| a.id != id) {
+                    self.artist = Load::Loading;
+                    self.request(Request::Artist(id));
+                }
+            }
+            Route::Library => self.load_library(),
+            Route::Search | Route::SignIn => {}
+        }
+    }
+
+    fn load_library(&mut self) {
+        if self.signed_in && !matches!(self.library, Load::Ready(_) | Load::Loading) {
+            self.library = Load::Loading;
+            self.request(Request::Library);
+        }
+    }
+
+    pub fn search_changed(&mut self, tx: &mut Tx) {
+        self.search_due = Some(Instant::now() + Duration::from_millis(350));
+        tx.wake_after(Duration::from_millis(360));
+    }
+
+    pub fn run_search(&mut self) {
+        self.search_due = None;
+        let query = self.query.text.trim().to_string();
+        if self.route != Route::Search {
+            self.go(Route::Search);
+        }
+        if query.is_empty() || query == self.searched {
+            return;
+        }
+        self.searched = query.clone();
+        self.search = Load::Loading;
+        self.request(Request::Search(query));
+    }
+
+    pub fn sign_in(&mut self) {
+        let cookie = self.cookie.text.trim().to_string();
+        if cookie.is_empty() || self.signing_in {
+            return;
+        }
+        self.signing_in = true;
+        self.request(Request::SignIn(cookie));
+    }
+
+    pub fn sign_out(&mut self) {
+        self.request(Request::SignOut);
+    }
+
+    // Playback.
+
+    /// Plays `source`'s list from `index`. A search result plays alone, with its radio queued
+    /// behind it; a track on an album, playlist or artist page brings the rest of the page.
+    pub fn play_from(&mut self, source: Source, index: usize) {
+        match source {
+            Source::Queue => {
+                self.queue.jump(index);
+            }
+            Source::Search => {
+                let Some(track) = self.tracks(source).get(index).cloned() else { return };
+                self.queue.set(vec![track], 0);
+            }
+            _ => self.queue.set(self.tracks(source).to_vec(), index),
+        }
+        self.start_current();
+    }
+
+    fn start_current(&mut self) {
+        let Some(track) = self.queue.current().cloned() else { return };
+        self.playback = Playback::Loading;
+        self.position = 0.0;
+        self.duration = seconds(&track.duration);
+        self.scrub = None;
+        self.want_art([&track.thumb]);
+        // Like YouTube Music, keep going after the last queued track with what it would play next.
+        if self.queue.current.is_some_and(|i| i + 1 >= self.queue.tracks.len()) {
+            self.request(Request::Radio(track.id.clone()));
+        }
+        if let Some(services) = &self.services {
+            services.player.play(&track.id);
+            services.mpris.track(Some(&track), self.duration);
+            services.mpris.playback(self.playback, 0.0);
+        }
+    }
+
+    pub fn toggle_pause(&mut self) {
+        let paused = match self.playback {
+            Playback::Playing => true,
+            Playback::Paused => false,
+            Playback::Stopped if self.queue.current().is_some() => return self.start_current(),
+            _ => return,
+        };
+        self.set_paused(paused);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        if !matches!(self.playback, Playback::Playing | Playback::Paused) {
+            return;
+        }
+        if let Some(services) = &self.services {
+            services.player.set_paused(paused);
+        }
+        self.playback = if paused { Playback::Paused } else { Playback::Playing };
+    }
+
+    pub fn next(&mut self) {
+        if self.queue.next(false).is_some() {
+            self.start_current();
+        }
+    }
+
+    /// Back to the start of the track, or to the track before when already near the start.
+    pub fn previous(&mut self) {
+        if self.position > 4.0 || self.queue.current == Some(0) {
+            self.seek(0.0);
+        } else if self.queue.previous().is_some() {
+            self.start_current();
+        }
+    }
+
+    pub fn seek(&mut self, to: f64) {
+        if self.playback == Playback::Stopped || self.duration <= 0.0 {
+            return;
+        }
+        self.position = to.clamp(0.0, self.duration - 1.0);
+        if let Some(services) = &self.services {
+            services.player.seek(self.position);
+            services.mpris.seeked(self.position);
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f64) {
+        self.volume = volume.clamp(0.0, 100.0).round();
+        if let Some(services) = &self.services {
+            services.player.set_volume(self.volume);
+            services.mpris.volume(self.volume);
+        }
+    }
+
+    pub fn toggle_like(&mut self) {
+        let Some(track) = self.queue.current() else { return };
+        self.like(track.id.clone(), !track.liked);
+    }
+
+    pub fn like(&mut self, id: String, liked: bool) {
+        if !self.signed_in {
+            return self.notify("Sign in to like songs.");
+        }
+        // Show it at once; a failed request puts it back.
+        self.set_liked(&id, liked);
+        self.request(Request::Rate(id, liked));
+    }
+
+    fn set_liked(&mut self, id: &str, liked: bool) {
+        self.queue.set_liked(id, liked);
+        let lists = [
+            self.search.ready_mut().map(|r| &mut r.songs),
+            self.collection.ready_mut().map(|c| &mut c.tracks),
+            self.artist.ready_mut().map(|a| &mut a.songs),
+        ];
+        for track in lists.into_iter().flatten().flatten().filter(|t| t.id == id) {
+            track.liked = liked;
+        }
+    }
+
+    /// Replaces what is queued after the current track with its radio.
+    pub fn start_radio(&mut self) {
+        let Some(track) = self.queue.current() else { return };
+        let id = track.id.clone();
+        self.queue.replace_upcoming([]);
+        self.request(Request::Radio(id));
+        self.notify("Radio started from this song.");
+    }
+
+    pub fn notify(&mut self, message: impl Into<String>) {
+        self.notice = Some((message.into(), Instant::now() + NOTICE));
+    }
+
+    // Replies.
+
+    fn on_reply(&mut self, reply: Reply) {
+        match reply {
+            Reply::Auth(result) => {
+                self.signing_in = false;
+                match result {
+                    Ok(signed_in) => {
+                        let changed = signed_in != self.signed_in;
+                        self.signed_in = signed_in;
+                        self.cookie.clear();
+                        if changed {
+                            self.library = Load::Idle;
+                        }
+                        if signed_in {
+                            self.load_library();
+                            if self.route == Route::SignIn {
+                                self.route = Route::Library;
+                            }
+                        } else if matches!(self.route, Route::Library) {
+                            self.route = Route::Search;
+                        }
+                    }
+                    Err(e) => self.notify(e),
+                }
+            }
+            Reply::Search(query, result) => {
+                if query != self.searched {
+                    return;
+                }
+                if let Ok(found) = &result {
+                    let cards = found.albums.iter().chain(&found.artists).chain(&found.playlists).map(|i| &i.thumb);
+                    let urls: Vec<Option<String>> = found.songs.iter().map(|t| &t.thumb).chain(cards).cloned().collect();
+                    self.want_art(&urls);
+                }
+                self.search = Load::from(result);
+            }
+            Reply::Library(result) => {
+                if let Ok(library) = &result {
+                    let items = library.playlists.iter().chain(&library.albums).chain(&library.artists);
+                    let urls: Vec<Option<String>> = items.map(|i| i.thumb.clone()).collect();
+                    self.want_art(&urls);
+                }
+                self.library = Load::from(result);
+            }
+            Reply::Collection(id, result) => {
+                if !matches!(&self.route, Route::Collection(_, open) if *open == id) {
+                    return;
+                }
+                if let Ok(collection) = &result {
+                    let hero = collection.thumb.clone();
+                    self.want_art([&hero]);
+                }
+                self.collection = Load::from(result);
+            }
+            Reply::Artist(id, result) => {
+                if self.route != Route::Artist(id) {
+                    return;
+                }
+                if let Ok(artist) = &result {
+                    let items = artist.albums.iter().chain(&artist.singles).map(|i| &i.thumb);
+                    let urls: Vec<Option<String>> = items.chain([&artist.thumb]).cloned().collect();
+                    self.want_art(&urls);
+                }
+                self.artist = Load::from(result);
+            }
+            Reply::Radio(seed, result) => {
+                // Only extend the queue the radio was asked for: its seed must still be last.
+                if self.queue.tracks.last().is_none_or(|t| t.id != seed) {
+                    return;
+                }
+                match result {
+                    Ok(tracks) => self.queue.append(tracks),
+                    Err(e) => self.notify(format!("Couldn't load what plays next: {e}")),
+                }
+            }
+            Reply::Rated(id, liked, result) => {
+                if let Err(e) = result {
+                    self.set_liked(&id, !liked);
+                    self.notify(format!("Couldn't save that: {e}"));
+                } else if self.collection.ready().is_some_and(|c| c.id == LIKED) && self.route != Route::Collection(Kind::Playlist, LIKED.into()) {
+                    // The liked-songs page is out of date now; load it afresh next time.
+                    self.collection = Load::Idle;
+                }
+            }
+            Reply::Art(url, bytes) => self.art.land(&url, bytes),
+        }
+    }
+
+    fn on_player(&mut self, event: Event) {
+        match event {
+            Event::Started => {
+                if self.playback == Playback::Loading {
+                    self.playback = Playback::Playing;
+                }
+            }
+            Event::Time(t) => {
+                if self.scrub.is_none() && self.playback != Playback::Loading {
+                    self.position = t;
+                }
+                if let Some(services) = &self.services {
+                    services.mpris.position(t);
+                }
+                return;
+            }
+            Event::Duration(d) => {
+                self.duration = d;
+                if let (Some(services), Some(track)) = (&self.services, self.queue.current()) {
+                    services.mpris.track(Some(track), d);
+                }
+                return;
+            }
+            Event::Paused(paused) => {
+                if matches!(self.playback, Playback::Playing | Playback::Paused) {
+                    self.playback = if paused { Playback::Paused } else { Playback::Playing };
+                }
+            }
+            Event::Ended => {
+                if self.queue.next(true).is_some() {
+                    return self.start_current();
+                }
+                self.playback = Playback::Stopped;
+                self.position = 0.0;
+            }
+            Event::Failed(why) => {
+                self.playback = Playback::Stopped;
+                self.notify(why);
+            }
+        }
+        if let Some(services) = &self.services {
+            services.mpris.playback(self.playback, self.position);
+        }
+    }
+
+    fn on_control(&mut self, control: Control) {
+        match control {
+            Control::Play => {
+                if self.playback != Playback::Playing {
+                    self.toggle_pause();
+                }
+            }
+            Control::Pause => self.set_paused(true),
+            Control::PlayPause => self.toggle_pause(),
+            Control::Next => self.next(),
+            Control::Previous => self.previous(),
+            Control::Stop => {
+                if let Some(services) = &self.services {
+                    services.player.stop();
+                    services.mpris.playback(Playback::Stopped, 0.0);
+                }
+                self.playback = Playback::Stopped;
+                self.position = 0.0;
+            }
+            Control::Seek(to) => self.seek(to),
+            Control::SeekBy(by) => self.seek(self.position + by),
+            Control::Volume(v) => self.set_volume(v),
+        }
+    }
+}
+
+/// Runs before every frame: lands whatever the workers sent. True when the view must rebuild.
+pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let (mut replies, mut events, mut controls, mut palette) = (Vec::new(), Vec::new(), Vec::new(), None);
+    if let Some(services) = &s.services {
+        replies.extend(services.api.replies.try_iter());
+        events.extend(services.player.events.try_iter());
+        controls.extend(services.mpris.controls.try_iter());
+        palette = services.theme.try_iter().last();
+    }
+    changed |= !replies.is_empty() || !events.is_empty() || !controls.is_empty();
+    replies.into_iter().for_each(|r| s.on_reply(r));
+    events.into_iter().for_each(|e| s.on_player(e));
+    controls.into_iter().for_each(|c| s.on_control(c));
+    if let Some(palette) = palette.filter(|p| *p != s.pal) {
+        s.pal = palette;
+        changed = true;
+    }
+    if s.search_due.is_some_and(|due| due <= Instant::now()) {
+        s.run_search();
+        changed = true;
+    }
+    match &s.notice {
+        Some((_, until)) if *until <= Instant::now() => {
+            s.notice = None;
+            changed = true;
+        }
+        Some((_, until)) => tx.wake_after(until.saturating_duration_since(Instant::now()) + Duration::from_millis(20)),
+        None => {}
+    }
+    changed
+}
+
+/// Keys no field took. Letters only act while nothing is being typed.
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('k') {
+        s.query.focused = true;
+        return true;
+    }
+    if ev.is_command('q') {
+        tx.quit();
+        return true;
+    }
+    if ev.key == Key::Escape {
+        if s.show_help {
+            s.show_help = false;
+        } else {
+            tx.blur();
+        }
+        return true;
+    }
+    if ev.key == Key::Left && ev.mods.alt {
+        s.go_back();
+        return true;
+    }
+    if tx.focused().is_some() || ev.mods.cmd || ev.mods.alt {
+        return false;
+    }
+    match &ev.key {
+        Key::Text(t) => match t.as_str() {
+            " " => s.toggle_pause(),
+            "/" => s.query.focused = true,
+            "n" => s.next(),
+            "p" => s.previous(),
+            "l" => s.toggle_like(),
+            "s" => s.queue.shuffle_upcoming(),
+            "r" => s.queue.cycle_repeat(),
+            "q" => s.show_queue = !s.show_queue,
+            "?" => s.show_help = !s.show_help,
+            "+" | "=" => adjust_volume(s, 5.0),
+            "-" => adjust_volume(s, -5.0),
+            _ => return false,
+        },
+        Key::Right => s.seek(s.position + 5.0),
+        Key::Left => s.seek(s.position - 5.0),
+        Key::Backspace => s.go_back(),
+        _ => return false,
+    }
+    true
+}
+
+fn adjust_volume(s: &mut App, by: f64) {
+    s.set_volume(s.volume + by);
+    crate::settings::save_volume(s.volume);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track { id: id.into(), title: id.into(), duration: "3:00".into(), ..Track::default() }
+    }
+
+    fn app() -> App {
+        let mut s = App::new();
+        s.pal = Palette::fallback();
+        s
+    }
+
+    #[test]
+    fn a_page_track_queues_its_whole_page_and_a_search_result_plays_alone() {
+        let mut s = app();
+        s.collection = Load::Ready(Collection {
+            kind: Kind::Album,
+            id: "a".into(),
+            title: "A".into(),
+            subtitle: String::new(),
+            thumb: None,
+            tracks: vec![track("1"), track("2"), track("3")],
+        });
+        s.play_from(Source::Collection, 1);
+        assert_eq!(s.queue.tracks.len(), 3);
+        assert_eq!(s.queue.current().unwrap().id, "2");
+        assert_eq!(s.playback, Playback::Loading);
+        assert_eq!(s.duration, 180.0);
+
+        s.search = Load::Ready(SearchResults { songs: vec![track("x"), track("y")], ..SearchResults::default() });
+        s.play_from(Source::Search, 1);
+        assert_eq!(s.queue.tracks.len(), 1);
+        assert_eq!(s.queue.current().unwrap().id, "y");
+    }
+
+    #[test]
+    fn radio_only_extends_the_queue_it_was_asked_for() {
+        let mut s = app();
+        s.queue.set(vec![track("seed")], 0);
+        s.on_reply(Reply::Radio("other".into(), Ok(vec![track("z")])));
+        assert_eq!(s.queue.tracks.len(), 1);
+        s.on_reply(Reply::Radio("seed".into(), Ok(vec![track("seed"), track("a"), track("b")])));
+        assert_eq!(s.queue.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["seed", "a", "b"]);
+    }
+
+    #[test]
+    fn the_end_of_a_track_starts_the_next_and_the_end_of_the_queue_stops() {
+        let mut s = app();
+        s.queue.set(vec![track("1"), track("2")], 0);
+        s.playback = Playback::Playing;
+        s.on_player(Event::Ended);
+        assert_eq!(s.queue.current().unwrap().id, "2");
+        assert_eq!(s.playback, Playback::Loading);
+        s.on_player(Event::Started);
+        assert_eq!(s.playback, Playback::Playing);
+        s.on_player(Event::Ended);
+        assert_eq!(s.playback, Playback::Stopped);
+    }
+
+    #[test]
+    fn a_like_that_fails_to_save_is_put_back() {
+        let mut s = app();
+        s.signed_in = true;
+        s.queue.set(vec![track("1")], 0);
+        s.toggle_like();
+        assert!(s.queue.current().unwrap().liked);
+        s.on_reply(Reply::Rated("1".into(), true, Err("offline".into())));
+        assert!(!s.queue.current().unwrap().liked);
+        assert!(s.notice.is_some());
+    }
+
+    #[test]
+    fn stale_search_results_are_dropped() {
+        let mut s = app();
+        s.searched = "new".into();
+        s.search = Load::Loading;
+        s.on_reply(Reply::Search("old".into(), Ok(SearchResults::default())));
+        assert!(matches!(s.search, Load::Loading));
+    }
+
+    #[test]
+    fn back_returns_to_the_page_before() {
+        let mut s = app();
+        s.go(Route::Artist("x".into()));
+        s.go(Route::Collection(Kind::Album, "y".into()));
+        s.go_back();
+        assert_eq!(s.route, Route::Artist("x".into()));
+        s.go_back();
+        assert_eq!(s.route, Route::Search);
+    }
+}
