@@ -30,7 +30,7 @@ fn cover(n: usize) -> Option<String> {
 }
 
 /// A soft two-colour gradient with a pale disc, so renders show artwork and the glow it casts.
-fn paint(n: usize) -> rune::Pixels {
+fn paint(n: usize) -> (rune::Pixels, f32) {
     const SIZE: u32 = 96;
     let (a, b) = COVERS[n];
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -48,9 +48,10 @@ fn paint(n: usize) -> rune::Pixels {
             rgba.push(255);
         }
     }
+    let brightness = crate::art::mean_brightness_of(&rgba, 4);
     let pixels = rune::Pixels::new();
     pixels.set(SIZE, SIZE, rgba);
-    pixels
+    (pixels, brightness)
 }
 
 const SONGS: [(&str, &str, &str, &str); 10] = [
@@ -95,7 +96,8 @@ fn albums() -> Vec<Item> {
 fn base(s: &mut App) {
     s.pal = Palette::fallback();
     for n in 0..COVERS.len() {
-        s.art.put(&format!("fixture:{n}"), paint(n));
+        let (pixels, brightness) = paint(n);
+        s.art.put(&format!("fixture:{n}"), pixels, brightness);
     }
     s.signed_in = true;
     s.library = Load::Ready(Library {

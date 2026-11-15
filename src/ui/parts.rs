@@ -206,7 +206,7 @@ pub fn slider(s: &App, key: &'static str, label: &str, fraction: f64, on_change:
 
 pub fn message(s: &App, title: &str, detail: &str) -> El {
     let p = &s.pal;
-    col().w_full().grow(1.0).center().gap(6.0).padding(40.0)
+    col().w_full().grow(1.0).center().gap(6.0).padding(40.0).pt(40.0 + super::pages::TOP)
         .child(icon(&icons::NOTE, 28.0).color(p.accent.alpha(0.7)).mb(8.0))
         .child(text(title.to_string()).font(H2).color(p.dim))
         .child(text(detail.to_string()).font(BODY).color(p.faint).wrap().max_w(480.0))

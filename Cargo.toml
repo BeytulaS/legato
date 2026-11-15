@@ -22,6 +22,8 @@ futures = "0.3"
 mpris-server = "0.11"
 dirs = "6"
 libc = "0.2"
+# Only to measure how bright a cover is; Rune decodes the covers it draws itself.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "a8420a9212784697c23724732675f41edc1fff85" }

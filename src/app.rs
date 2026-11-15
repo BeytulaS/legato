@@ -471,7 +471,7 @@ impl App {
                     self.collection = Load::Idle;
                 }
             }
-            Reply::Art(url, bytes) => self.art.land(&url, bytes),
+            Reply::Art(url, bytes, brightness) => self.art.land(&url, bytes, brightness),
         }
     }
 

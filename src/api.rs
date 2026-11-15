@@ -45,7 +45,7 @@ pub enum Reply {
     Artist(String, Res<Artist>),
     Radio(String, Res<Vec<Track>>),
     Rated(String, bool, Res<()>),
-    Art(String, Option<Vec<u8>>),
+    Art(String, Option<Vec<u8>>, Option<f32>),
 }
 
 pub struct Api {
@@ -120,14 +120,22 @@ impl Worker {
     async fn connect(&self) -> Res<bool> {
         let saved = cookie_path().and_then(|p| std::fs::read_to_string(p).ok()).filter(|c| !c.trim().is_empty());
         if let Some(cookie) = saved {
-            match YtMusic::from_cookie(cookie).await {
-                Ok(yt) => {
+            let signed_in = match YtMusic::from_cookie(with_consent(&cookie)).await {
+                Ok(yt) => signed_in(&yt).await.map(|ok| ok.then_some(yt)),
+                Err(e) => Err(text(e)),
+            };
+            match signed_in {
+                Ok(Some(yt)) => {
                     *self.client.write().await = Client::SignedIn(yt);
                     return Ok(true);
                 }
+                Ok(None) => {
+                    self.connect_anonymous().await?;
+                    return Err("Your YouTube Music sign-in has expired. Sign in again to see your library.".into());
+                }
                 Err(e) => {
                     self.connect_anonymous().await?;
-                    return Err(format!("The saved sign-in no longer works ({e}). Sign in again."));
+                    return Err(format!("Couldn't check your sign-in ({e}), so you're signed out for now."));
                 }
             }
         }
@@ -141,9 +149,12 @@ impl Worker {
     }
 
     async fn sign_in(&self, cookie: String) -> Res<bool> {
-        let yt = YtMusic::from_cookie(&cookie).await.map_err(|e| format!("That cookie didn't work: {e}"))?;
-        // A cookie from a signed-out browser parses fine, so ask for something only an account has.
-        yt.get_library_playlists().await.map_err(|e| format!("That cookie isn't signed in to YouTube Music: {e}"))?;
+        let yt = YtMusic::from_cookie(with_consent(&cookie)).await.map_err(|e| format!("That cookie didn't work: {e}"))?;
+        // A stale or signed-out cookie parses fine and even returns an empty library, so ask
+        // YouTube whether it sees an account.
+        if !signed_in(&yt).await.map_err(|e| format!("Couldn't check that cookie: {e}"))? {
+            return Err("YouTube Music doesn't see a signed-in account with that cookie. Copy it again, from a private window as the steps say.".into());
+        }
         save_cookie(&cookie).map_err(|e| format!("Signed in, but couldn't save the cookie: {e}"))?;
         *self.client.write().await = Client::SignedIn(yt);
         Ok(true)
@@ -193,7 +204,8 @@ impl Worker {
             }
             Request::Art(url) => {
                 let bytes = self.fetch(&url).await;
-                Reply::Art(url, bytes)
+                let brightness = bytes.as_deref().and_then(crate::art::brightness);
+                Reply::Art(url, bytes, brightness)
             }
         };
         self.reply(reply);
@@ -311,6 +323,34 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
     }
 }
 
+/// A browser's cookies rarely include the EU consent cookie for music.youtube.com, without which
+/// every request lands on the consent page and is served signed out.
+fn with_consent(cookie: &str) -> String {
+    let cookie = cookie.trim().trim_end_matches(';');
+    if cookie.split(';').any(|c| c.trim_start().starts_with("SOCS=")) { cookie.to_string() } else { format!("{cookie}; SOCS=CAI") }
+}
+
+/// Whether YouTube served a request as a signed-in account, from the `logged_in` flag it
+/// reports with every response.
+async fn signed_in(yt: &YtMusic<BrowserToken>) -> Res<bool> {
+    let raw = yt.raw_json_query(ytmapi_rs::query::GetLibraryPlaylistsQuery).await.map_err(text)?;
+    let json: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    Ok(reports_signed_in(&json))
+}
+
+fn reports_signed_in(json: &serde_json::Value) -> bool {
+    let services = json.pointer("/responseContext/serviceTrackingParams").and_then(|v| v.as_array());
+    services.into_iter().flatten()
+        .filter_map(|s| s.get("params")?.as_array())
+        .flatten()
+        .any(|p| p.get("key").and_then(|k| k.as_str()) == Some("logged_in") && p.get("value").and_then(|v| v.as_str()) == Some("1"))
+}
+
+/// Playlists are browsed as `VL` and their id; the liked-songs list is `VLLM`.
+fn browse_id(id: &str) -> String {
+    if id.starts_with("VL") { id.to_string() } else { format!("VL{id}") }
+}
+
 async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
     let (playlists, albums, artists) =
         tokio::join!(yt.get_library_playlists(), yt.get_library_albums(), yt.get_library_artist_subscriptions());
@@ -397,7 +437,8 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
 
 /// Every page of a playlist, up to a size no one scrolls past.
 async fn playlist_tracks<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
-    let query = GetPlaylistTracksQuery::new(PlaylistID::from_raw(id));
+    let browse = browse_id(id);
+    let query = GetPlaylistTracksQuery::new(PlaylistID::from_raw(&browse));
     let mut pages = std::pin::pin!(yt.stream(&query));
     let mut tracks = Vec::new();
     while tracks.len() < 5000 {
@@ -413,7 +454,8 @@ async fn playlist_tracks<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Tra
 }
 
 async fn playlist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
-    let (details, tracks) = tokio::join!(yt.get_playlist_details(PlaylistID::from_raw(id)), playlist_tracks(yt, id));
+    let browse = browse_id(id);
+    let (details, tracks) = tokio::join!(yt.get_playlist_details(PlaylistID::from_raw(&browse)), playlist_tracks(yt, id));
     let tracks = tracks?;
     let (title, subtitle, art) = match details {
         Ok(d) => (d.title, joined(&[&d.author, &d.track_count_text, &d.duration]), thumb(&d.thumbnails, HERO)),
@@ -495,6 +537,28 @@ mod tests {
     }
 
     #[test]
+    fn adds_the_consent_cookie_once() {
+        assert_eq!(with_consent("SID=a; HSID=b;\n"), "SID=a; HSID=b; SOCS=CAI");
+        assert_eq!(with_consent("SID=a; SOCS=xyz"), "SID=a; SOCS=xyz");
+    }
+
+    #[test]
+    fn browses_playlists_by_their_vl_id() {
+        assert_eq!(browse_id(LIKED), "VLLM");
+        assert_eq!(browse_id("PLabc"), "VLPLabc");
+        assert_eq!(browse_id("VLPLabc"), "VLPLabc");
+    }
+
+    #[test]
+    fn reads_the_signed_in_flag() {
+        let flag = |v: &str| serde_json::json!({"responseContext": {"serviceTrackingParams": [
+            {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": v}]}]}});
+        assert!(reports_signed_in(&flag("1")));
+        assert!(!reports_signed_in(&flag("0")));
+        assert!(!reports_signed_in(&serde_json::json!({})));
+    }
+
+    #[test]
     fn asks_googles_image_host_for_the_size_it_draws() {
         let url = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj";
         assert_eq!(resized(url, 120), "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj");
@@ -529,6 +593,32 @@ mod tests {
                 let playlist = playlist(&yt, &p.id).await;
                 println!("playlist {}: {:?}", p.id, playlist.map(|c| (c.title, c.subtitle, c.tracks.len())));
             }
+        });
+    }
+
+    /// Talks to YouTube Music with the saved sign-in: `cargo test -- --ignored live_signed_in`.
+    /// It prints counts and errors only, never the cookie.
+    #[test]
+    #[ignore = "needs the network and a saved sign-in"]
+    fn live_signed_in_library_and_liked_songs() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cookie = std::fs::read_to_string(cookie_path().unwrap()).expect("no saved sign-in");
+            let yt = YtMusic::from_cookie(with_consent(&cookie)).await.unwrap();
+            let ok = signed_in(&yt).await;
+            println!("signed in: {ok:?}");
+            assert_eq!(ok, Ok(true), "the saved cookie is not signed in");
+            let lib = library(&yt).await;
+            println!("library: {:?}", lib.as_ref().map(|l| (l.playlists.len(), l.albums.len(), l.artists.len())));
+            let liked = playlist(&yt, LIKED).await;
+            println!("liked: {:?}", liked.as_ref().map(|c| (&c.title, c.tracks.len())));
+            if let Ok(first) = lib.as_ref().map(|l| l.playlists.first()) {
+                if let Some(p) = first {
+                    let pl = playlist(&yt, &p.id).await;
+                    println!("playlist {}: {:?}", p.id, pl.map(|c| (c.title, c.tracks.len())));
+                }
+            }
+            assert!(lib.is_ok_and(|l| !l.playlists.is_empty()) && liked.is_ok());
         });
     }
 }

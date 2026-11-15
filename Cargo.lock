@@ -5287,6 +5287,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "futures",
+ "image",
  "libc",
  "mpris-server",
  "reqwest",

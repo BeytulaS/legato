@@ -33,8 +33,11 @@ This builds a release binary and installs `ytm`, its launcher entry and its icon
 
 YouTube Music has no sign-in for other apps, so ytm uses your browser's session. Choose
 **Sign in** in the sidebar and follow the steps there: you copy the `Cookie` request header
-from a signed-in music.youtube.com tab and paste it in. The cookie is stored in
-`~/.config/ytm-native/cookie`, readable only by you. **Sign out** deletes it.
+from music.youtube.com in a private window and paste it in, then close that window without
+signing out. Copy it from a private window because a normal browser keeps refreshing Google's
+session cookies, and each refresh retires the copy ytm holds. When that happens, ytm says the
+sign-in has expired. The cookie is stored in `~/.config/ytm-native/cookie`, readable only by
+you. **Sign out** deletes it.
 
 Searching and playing work without signing in.
 

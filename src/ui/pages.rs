@@ -19,22 +19,26 @@ pub fn main(s: &App) -> El {
     if let Some(glow) = glow(s) {
         main = main.child(glow);
     }
-    main.child(top_bar(s)).child(page)
+    // The bar is drawn last, over the page, so what scrolls under it shows through frosted.
+    main.child(page).child(top_bar(s))
 }
+
+/// The height of the frosted top bar; every page leaves this much room above its content.
+pub const TOP: f32 = 64.0;
 
 /// The cover of the open album, playlist or artist, blurred into a wash of its colours behind
 /// the top of the page, so each page takes on the look of its music.
 fn glow(s: &App) -> Option<El> {
-    let p = &s.pal;
     let thumb = match &s.route {
         Route::Collection(..) => s.collection.ready()?.thumb.as_ref(),
         Route::Artist(_) => s.artist.ready()?.thumb.as_ref(),
         _ => None,
     }?;
     let pixels = s.art.pixels(thumb)?;
-    let wash = el().absolute(-120.0, -260.0).size(1800.0, 640.0).pixels_fit(pixels, SurfaceFit::Fill).blur(64.0).opacity(0.7);
-    let fade = el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(440.0).linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.5, p.bg.alpha(0.5)), (0.9, p.bg), (1.0, p.bg)]);
-    Some(col().key("glow").pin(Some(0.0), Some(0.0), Some(0.0), None).h(440.0).clip_rounded(0.0).child(wash).child(fade))
+    let strength = crate::art::wash(s.art.brightness(thumb), 0.05, 0.6);
+    // No clip and no fade: the blur feathers the wash's own edges into the glass, so it ends
+    // without a seam whatever shows through the sheet below it.
+    Some(el().key("glow").absolute(-120.0, -320.0).size(1800.0, 680.0).pixels_fit(pixels, SurfaceFit::Fill).blur(72.0).opacity(strength))
 }
 
 fn top_bar(s: &App) -> El {
@@ -49,10 +53,14 @@ fn top_bar(s: &App) -> El {
     } else {
         icon_button(s, "back", "Back", &icons::BACK, 20.0, p.dim).on_press(|s: &mut App| s.go_back())
     };
-    row().w_full().h(64.0).px(18.0).gap(8.0).center_y()
+    // The bar's blur paints its own box, not the sheet's, so it takes the sheet's top corners
+    // and sits a point inside its rim, which stays visible round the top.
+    let corner = (p.r(12.0) - 1.0).max(0.0);
+    row().key("top-bar").pin(Some(1.0), Some(1.0), Some(1.0), None).h(TOP - 1.0).px(17.0).gap(8.0).center_y()
+        .corners([corner, corner, 0.0, 0.0]).backdrop_blur(24.0).fill(p.bg.alpha(0.12)).border_sides([0.0, 0.0, 1.0, 0.0], p.text.alpha(0.06))
         .child(back)
         .child(row().key("search-box").h(40.0).px(14.0).gap(10.0).center_y().grow(1.0).max_w(520.0)
-            .radius(p.r(12.0)).fill(p.panel.alpha(0.6)).border(1.0, p.line)
+            .radius(p.r(12.0)).fill(p.text.alpha(0.06)).border_gradient(1.0, p.text.alpha(0.14), p.text.alpha(0.05))
             .child(icon(&icons::SEARCH, 15.0).color(p.faint))
             .child(field))
         .child(spacer())
@@ -63,7 +71,7 @@ fn top_bar(s: &App) -> El {
 /// A page that scrolls as one column.
 fn scroll_page(key: String, content: El) -> El {
     col().key(key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
-        .child(content.w_full().px(22.0).pb(28.0).gap(32.0))
+        .child(content.w_full().px(22.0).pt(TOP).pb(28.0).gap(32.0))
 }
 
 fn search(s: &App) -> El {
@@ -153,7 +161,7 @@ fn collection_hero(s: &App) -> El {
         columns = columns.child(label("ALBUM").grow(2.0).min_w(0.0));
     }
     columns = columns.child(el().w(HEART)).child(row().w(TIME).justify_end().child(icon(&icons::CLOCK, 13.0).color(p.faint)));
-    col().w_full()
+    col().w_full().pt(TOP)
         .child(hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, Source::Collection))
         .child(col().w_full().pb(6.0).child(columns).child(el().w_full().h(1.0).fill(p.line)))
 }
@@ -189,11 +197,14 @@ fn artist(s: &App) -> El {
     scroll_page(format!("artist-{}", a.id), page)
 }
 
-const STEPS: [&str; 4] = [
-    "Open music.youtube.com in your browser and sign in.",
+/// A private window matters: a normal browser keeps refreshing Google's session cookies, and
+/// each refresh retires the copy pasted here. A private window that is closed never does.
+const STEPS: [&str; 5] = [
+    "Open a private window, go to music.youtube.com and sign in.",
     "Open the developer tools (F12), go to the Network tab and reload the page.",
     "Click a request to music.youtube.com whose name starts with “browse”, and find “Cookie” under Request Headers.",
     "Copy the whole value of that header and paste it below.",
+    "Close the private window without signing out, so the session stays as you copied it.",
 ];
 
 fn sign_in(s: &App) -> El {
@@ -214,10 +225,10 @@ fn sign_in(s: &App) -> El {
         .child(text("YouTube Music has no sign-in for other apps, so ytm borrows your browser's session. Searching and playing work without it; your library, liked songs and likes need it.")
             .font(BODY).color(p.dim).wrap())
         .child(steps)
-        .child(row().h(44.0).px(14.0).center_y().radius(p.r(10.0)).fill(p.panel.alpha(0.6)).border(1.0, p.line).child(field))
+        .child(row().h(44.0).px(14.0).center_y().radius(p.r(10.0)).fill(p.text.alpha(0.06)).border_gradient(1.0, p.text.alpha(0.14), p.text.alpha(0.05)).child(field))
         .child(row().gap(14.0).center_y()
             .child(button(s, "sign-in-button", label, None, true).on_press(|s: &mut App| s.sign_in()))
             .child(text("The cookie is saved only on this computer, in ~/.config/ytm-native, readable only by you.")
                 .font(SMALL).color(p.faint).wrap().grow(1.0).min_w(0.0)));
-    col().key("sign-in").w_full().grow(1.0).min_h(0.0).px(30.0).pt(20.0).cursor(Cursor::Default).child(card)
+    col().key("sign-in").w_full().grow(1.0).min_h(0.0).px(30.0).pt(TOP + 20.0).cursor(Cursor::Default).child(card)
 }

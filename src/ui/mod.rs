@@ -6,7 +6,7 @@ mod icons;
 mod pages;
 mod parts;
 
-use rune::{Cursor, Cx, El, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, icon, row, spacer, text};
 
 use crate::app::{App, Route, Source};
 use crate::model::{Kind, LIKED};
@@ -15,10 +15,34 @@ use parts::{BODY, CAPS, FIGURE, H2, SMALL, track_list};
 /// The gap between the sheets, like the gaps between tiled windows.
 const GAP: f32 = 6.0;
 
-/// A raised surface on the darker base: the page and the queue sit on these.
+/// A pane of tinted glass over the ambient wash: the page and the queue sit on these. The
+/// rim is lit from above, as glass catches light on its top edge.
 fn sheet(s: &App) -> El {
     let p = &s.pal;
-    col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).fill(p.bg).border(1.0, p.line)
+    col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).fill(p.bg.alpha(0.7))
+        .gradient(p.text.alpha(0.03), rune::Color::TRANSPARENT)
+        .border_gradient(1.0, p.text.alpha(0.13), p.text.alpha(0.03))
+        .shadow(8.0, 32.0, rune::Color::BLACK.alpha(0.22))
+}
+
+/// What the glass sits on: the playing song's cover, blurred into a wash across the whole
+/// window, or a soft glow of the theme's accent while nothing plays.
+fn ambient(s: &App) -> El {
+    let p = &s.pal;
+    let wash = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let thumb = s.queue.current().and_then(|t| t.thumb.as_deref());
+    match thumb.and_then(|u| Some((s.art.pixels(u)?, s.art.brightness(u)))) {
+        Some((pixels, brightness)) => {
+            let dark = p.bg.luminance() < p.text.luminance();
+            let strength = if dark { crate::art::wash(brightness, 0.025, 0.5) } else { 0.25 };
+            wash.child(el().pin(Some(-200.0), Some(-200.0), Some(-200.0), Some(-200.0))
+                    .pixels_fit(pixels, SurfaceFit::Fill).blur(90.0).opacity(strength))
+                // Light themes need more of their own ground back, or faint text sinks into the colour.
+                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(p.panel.alpha(if dark { 0.35 } else { 0.55 })))
+        }
+        None => wash
+            .radial_gradient([0.1, 0.0], [900.0, 700.0], [(0.0, p.accent.alpha(0.16)), (1.0, p.accent.alpha(0.0))]),
+    }
 }
 
 pub fn view(s: &App, _: &mut Cx<App>) -> El {
@@ -29,10 +53,10 @@ pub fn view(s: &App, _: &mut Cx<App>) -> El {
     if s.show_queue {
         body = body.child(queue(s));
     }
-    let mut root = col().w_full().h_full().fill(p.panel).child(body);
+    let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(body);
     if let Some((message, _)) = &s.notice {
         root = root.child(
-            row().key("notice").w_full().px(20.0).py(10.0).gap(10.0).center_y().fill(p.raised)
+            row().key("notice").w_full().px(20.0).py(10.0).gap(10.0).center_y().fill(p.raised.alpha(0.7))
                 .child(el().size(6.0, 6.0).radius(3.0).fill(p.red))
                 .child(text(message.clone()).font(BODY).color(p.text).grow(1.0))
                 .child(text("Dismiss").key("dismiss").font(SMALL).color(p.dim).cursor(Cursor::Pointer)
@@ -146,7 +170,8 @@ fn help(s: &App) -> El {
             .child(text(keys).font(FIGURE).color(p.accent).w(120.0))
             .child(text(what).font(BODY).color(p.text)));
     }
-    let card = col().key("help-card").w(400.0).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised).border(1.0, p.line)
+    let card = col().key("help-card").w(400.0).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised.alpha(0.72))
+        .backdrop_blur(30.0).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
         .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
         .child(text("Keyboard").font(H2).color(p.text))
         .child(list);
