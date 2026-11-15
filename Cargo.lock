@@ -1338,6 +1338,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "groove"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "futures",
+ "image",
+ "libc",
+ "mpris-server",
+ "reqwest",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "ytmapi-rs",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5279,24 +5297,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
-]
-
-[[package]]
-name = "ytm-native"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "futures",
- "image",
- "libc",
- "mpris-server",
- "reqwest",
- "rune",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "ytmapi-rs",
 ]
 
 [[package]]

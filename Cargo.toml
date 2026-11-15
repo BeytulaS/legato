@@ -1,12 +1,12 @@
 [package]
-name = "ytm-native"
+name = "groove"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "A native YouTube Music client that follows the Omarchy theme"
+description = "Groove: a native YouTube Music player that follows the Omarchy theme"
 
 [[bin]]
-name = "ytm"
+name = "groove"
 path = "src/main.rs"
 
 [dependencies]

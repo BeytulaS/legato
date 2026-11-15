@@ -1,9 +1,24 @@
-//! The one thing remembered between runs: the volume.
+//! Where Groove keeps its files, and the one setting remembered between runs: the volume.
 
 use std::path::PathBuf;
 
+/// `~/.config/groove`, which holds the volume and the sign-in cookie.
+pub fn dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("groove"))
+}
+
+/// Groove was called ytm before it had a name, and kept its files in `ytm-native`. Moving the
+/// folder once keeps the user signed in across the rename.
+pub fn move_old_config() {
+    let (Some(base), Some(new)) = (dirs::config_dir(), dir()) else { return };
+    let old = base.join("ytm-native");
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
+}
+
 fn path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("ytm-native/volume"))
+    Some(dir()?.join("volume"))
 }
 
 pub fn load_volume() -> f64 {

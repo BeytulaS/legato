@@ -103,6 +103,8 @@ pub struct App {
     pub volume: f64,
     pub show_queue: bool,
     pub show_help: bool,
+    /// The "Sign out?" question is open.
+    pub confirm_sign_out: bool,
     pub cookie: TextEdit,
     pub signing_in: bool,
     pub notice: Option<(String, Instant)>,
@@ -134,6 +136,7 @@ impl App {
             volume: crate::settings::load_volume(),
             show_queue: false,
             show_help: false,
+            confirm_sign_out: false,
             cookie: TextEdit::new("").secure(),
             signing_in: false,
             notice: None,
@@ -254,6 +257,7 @@ impl App {
     }
 
     pub fn sign_out(&mut self) {
+        self.confirm_sign_out = false;
         self.request(Request::SignOut);
     }
 
@@ -590,7 +594,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
-        if s.show_help {
+        if s.confirm_sign_out {
+            s.confirm_sign_out = false;
+        } else if s.show_help {
             s.show_help = false;
         } else {
             tx.blur();

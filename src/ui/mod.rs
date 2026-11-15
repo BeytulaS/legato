@@ -67,6 +67,9 @@ pub fn view(s: &App, _: &mut Cx<App>) -> El {
     if s.show_help {
         root = root.child(help(s));
     }
+    if s.confirm_sign_out {
+        root = root.child(confirm_sign_out(s));
+    }
     root
 }
 
@@ -107,18 +110,24 @@ fn sidebar(s: &App) -> El {
         );
     }
 
+    // Signing out deletes the cookie, and getting it back means copying a new one from a
+    // browser, so it sits behind a small button and a question rather than a big row.
     let account = if s.signed_in {
-        nav_row(s, "sign-out", "Sign out", &icons::USER, false).on_press(|s: &mut App| s.sign_out())
+        row().key("account").h(40.0).pl(10.0).pr(2.0).gap(12.0).center_y()
+            .child(icon(&icons::USER, 17.0).color(p.dim))
+            .child(text("Signed in").font(BODY).color(p.dim).grow(1.0))
+            .child(parts::icon_button(s, "sign-out", "Sign out…", &icons::SIGN_OUT, 15.0, p.faint)
+                .on_press(|s: &mut App| s.confirm_sign_out = true))
     } else {
         nav_row(s, "sign-in", "Sign in", &icons::USER, s.route == Route::SignIn).on_press(|s: &mut App| s.go(Route::SignIn))
     };
 
     let mark = col().size(26.0, 26.0).radius(p.r(7.0)).center().fill(p.accent)
-        .child(icon(&icons::NOTE, 15.0).color(p.on_accent));
+        .child(icon(&icons::GROOVE, 17.0).color(p.on_accent));
     let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0).gap(16.0)
         .child(row().h(40.0).px(8.0).gap(10.0).center_y()
             .child(mark)
-            .child(text("ytm").font(H2).color(p.text)))
+            .child(text("Groove").font(H2).color(p.text)))
         .child(nav);
     if s.signed_in {
         side = side
@@ -162,6 +171,36 @@ const KEYS: [(&str, &str); 13] = [
     ("Ctrl+Q", "Quit"),
 ];
 
+/// A frosted card over a dimmed, blurred window, closed by pressing outside it or Esc.
+fn overlay(key: &'static str, card: El, close: fn(&mut App)) -> El {
+    col().key(key).absolute(0.0, 0.0).w_full().h_full().center().backdrop_blur(12.0).fill(rune::Color::BLACK.alpha(0.4))
+        .on_press(move |s: &mut App| close(s))
+        .child(card)
+}
+
+fn card(s: &App, key: &'static str) -> El {
+    let p = &s.pal;
+    col().key(key).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised.alpha(0.72))
+        .backdrop_blur(30.0).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
+        .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
+        // Presses inside the card stay in it rather than closing the overlay.
+        .on_press(|_: &mut App| {})
+}
+
+fn confirm_sign_out(s: &App) -> El {
+    let p = &s.pal;
+    let card = card(s, "sign-out-card").w(420.0)
+        .child(text("Sign out?").font(H2).color(p.text))
+        .child(text("Groove forgets the cookie it signed in with. To sign in again you'll copy a new one from your browser.")
+            .font(BODY).color(p.dim).wrap())
+        .child(row().gap(10.0).justify_end().w_full()
+            .child(parts::button(s, "sign-out-cancel", "Cancel", None, false)
+                .on_press(|s: &mut App| s.confirm_sign_out = false))
+            .child(parts::button(s, "sign-out-confirm", "Sign out", Some(&icons::SIGN_OUT), true)
+                .on_press(|s: &mut App| s.sign_out())));
+    overlay("sign-out-dialog", card, |s| s.confirm_sign_out = false)
+}
+
 fn help(s: &App) -> El {
     let p = &s.pal;
     let mut list = col().gap(10.0);
@@ -170,14 +209,10 @@ fn help(s: &App) -> El {
             .child(text(keys).font(FIGURE).color(p.accent).w(120.0))
             .child(text(what).font(BODY).color(p.text)));
     }
-    let card = col().key("help-card").w(400.0).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised.alpha(0.72))
-        .backdrop_blur(30.0).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
-        .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
+    let card = card(s, "help-card").w(400.0)
         .child(text("Keyboard").font(H2).color(p.text))
         .child(list);
-    col().key("help").absolute(0.0, 0.0).w_full().h_full().center().backdrop_blur(12.0).fill(rune::Color::BLACK.alpha(0.4))
-        .on_press(|s: &mut App| s.show_help = false)
-        .child(card)
+    overlay("help", card, |s| s.show_help = false)
 }
 
 #[cfg(test)]
@@ -244,6 +279,19 @@ mod tests {
         let liked = rt.state.queue.current().unwrap().liked;
         click(&mut rt, "like");
         assert_eq!(rt.state.queue.current().unwrap().liked, !liked);
+    }
+
+    #[test]
+    fn signing_out_asks_first() {
+        let mut rt = runtime(fixtures::library);
+        click(&mut rt, "sign-out");
+        assert!(rt.state.confirm_sign_out);
+        click(&mut rt, "sign-out-cancel");
+        assert!(!rt.state.confirm_sign_out);
+        assert!(rt.state.signed_in);
+        click(&mut rt, "sign-out");
+        click(&mut rt, "sign-out-card");
+        assert!(rt.state.confirm_sign_out, "a press inside the card leaves it open");
     }
 
     #[test]

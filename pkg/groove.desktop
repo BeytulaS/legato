@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=ytm
+Name=Groove
 GenericName=Music Player
 Comment=Play YouTube Music
-Exec=ytm
-Icon=ytm
+Exec=groove
+Icon=groove
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-StartupWMClass=ytm
+StartupWMClass=groove

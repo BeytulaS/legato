@@ -180,6 +180,11 @@ pub fn help(s: &mut App) {
     s.show_help = true;
 }
 
+pub fn sign_out(s: &mut App) {
+    library(s);
+    s.confirm_sign_out = true;
+}
+
 pub fn empty(s: &mut App) {
     s.pal = Palette::fallback();
 }

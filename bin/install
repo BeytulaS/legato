@@ -1,14 +1,16 @@
 #!/bin/bash
-# Builds ytm and installs it for this user, so it shows up in the app launcher.
+# Builds Groove and installs it for this user, so it shows up in the app launcher.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 for tool in mpv yt-dlp; do
-  command -v "$tool" >/dev/null || { echo "ytm needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Groove needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
 done
 
 cargo build --release
-install -Dm755 target/release/ytm "$HOME/.local/bin/ytm"
-install -Dm644 pkg/ytm.desktop "$HOME/.local/share/applications/ytm.desktop"
-install -Dm644 pkg/ytm.svg "$HOME/.local/share/icons/hicolor/scalable/apps/ytm.svg"
-echo "Installed ytm to ~/.local/bin. Open it from the launcher or run: ytm"
+install -Dm755 target/release/groove "$HOME/.local/bin/groove"
+install -Dm644 pkg/groove.desktop "$HOME/.local/share/applications/groove.desktop"
+install -Dm644 pkg/groove.svg "$HOME/.local/share/icons/hicolor/scalable/apps/groove.svg"
+# Groove was installed as ytm before it had a name; take the old copy out of the launcher.
+rm -f "$HOME/.local/bin/ytm" "$HOME/.local/share/applications/ytm.desktop" "$HOME/.local/share/icons/hicolor/scalable/apps/ytm.svg"
+echo "Installed Groove to ~/.local/bin. Open it from the launcher or run: groove"

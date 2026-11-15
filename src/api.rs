@@ -232,7 +232,7 @@ fn text(e: ytmapi_rs::Error) -> String {
 }
 
 fn cookie_path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("ytm-native/cookie"))
+    Some(crate::settings::dir()?.join("cookie"))
 }
 
 /// The cookie is the account, so only the user may read the file.

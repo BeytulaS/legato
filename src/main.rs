@@ -1,4 +1,4 @@
-//! ytm: a small native YouTube Music client that follows the Omarchy theme.
+//! Groove: a small native YouTube Music player that follows the Omarchy theme.
 
 mod api;
 mod app;
@@ -33,7 +33,7 @@ fn setup(s: &mut App, waker: Waker) {
     if let Some(services) = &s.services {
         services.mpris.volume(s.volume);
     }
-    // `ytm some words` opens on a search for them.
+    // `groove some words` opens on a search for them.
     let query = rune::extra_args().join(" ");
     if !query.trim().is_empty() {
         s.query.replace_text(query.trim());
@@ -43,7 +43,8 @@ fn setup(s: &mut App, waker: Waker) {
 
 fn main() {
     // Matches the .desktop file, so the launcher and Hyprland rules know the window.
-    rune::set_app_id("ytm");
+    rune::set_app_id("groove");
+    settings::move_old_config();
     // Drop the state on quit, which is what stops mpv and removes its socket.
     rune::orderly_exit();
     rune::run(AppSpec::<App> {
@@ -57,11 +58,12 @@ fn main() {
             ("queue", fixtures::queue),
             ("sign-in", fixtures::sign_in),
             ("help", fixtures::help),
+            ("sign-out", fixtures::sign_out),
             ("light", fixtures::light),
         ],
         setup: Some(setup),
         poll: Some(app::poll),
         on_key: Some(app::on_key),
-        ..AppSpec::new("ytm", (1180.0, 760.0), App::new, ui::view)
+        ..AppSpec::new("Groove", (1180.0, 760.0), App::new, ui::view)
     });
 }
