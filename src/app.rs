@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, Phase, TextEdit, Tx};
 
 use crate::api::{Api, Reply, Request};
 use crate::art::Art;
@@ -77,6 +77,23 @@ pub enum Source {
     Queue,
 }
 
+/// A row of an owned playlist held by its handle: dragged from its place `from` and over the
+/// place `to`, `dy` points from where it was picked up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lift {
+    pub from: usize,
+    pub to: usize,
+    pub dy: f32,
+}
+
+/// Points a handle travels before a press on it becomes a drag.
+const SLOP: f32 = 4.0;
+
+/// Playlist ids are written with or without the `VL` that browsing one takes.
+fn same_playlist(a: &str, b: &str) -> bool {
+    a.strip_prefix("VL").unwrap_or(a) == b.strip_prefix("VL").unwrap_or(b)
+}
+
 /// What only a real window has. Headless renders run without them.
 pub struct Services {
     pub api: Api,
@@ -119,6 +136,12 @@ pub struct App {
     pub show_help: bool,
     /// The "Sign out?" question is open.
     pub confirm_sign_out: bool,
+    /// The song the "Add to playlist" sheet is open for.
+    pub adding: Option<Track>,
+    /// The name typed for a new playlist in that sheet.
+    pub new_playlist: TextEdit,
+    /// A row of the open playlist being dragged to a new place.
+    pub dragging: Option<Lift>,
     /// The now-playing view, with the cover large and the lyrics, is open over the pages.
     pub show_now: bool,
     /// Lyrics by track id, kept for the session so going back to a song doesn't fetch again.
@@ -164,6 +187,9 @@ impl App {
             show_queue: false,
             show_help: false,
             confirm_sign_out: false,
+            adding: None,
+            new_playlist: TextEdit::new(""),
+            dragging: None,
             show_now: false,
             lyrics: HashMap::new(),
             lyric_line: None,
@@ -296,6 +322,136 @@ impl App {
         if self.signed_in && !matches!(self.library, Load::Ready(_) | Load::Loading) {
             self.library = Load::Loading;
             self.request(Request::Library);
+        }
+    }
+
+    /// Fetches the library again behind what's shown, for new playlists and new counts.
+    fn refresh_library(&mut self) {
+        if self.signed_in && !matches!(self.library, Load::Loading) {
+            if !matches!(self.library, Load::Ready(_)) {
+                self.library = Load::Loading;
+            }
+            self.request(Request::Library);
+        }
+    }
+
+    // Playlists.
+
+    /// Opens the sheet that adds `track` to a playlist.
+    pub fn add_to(&mut self, track: Track) {
+        if !self.signed_in {
+            return self.notify("Sign in to add songs to playlists.");
+        }
+        self.new_playlist.clear();
+        self.adding = Some(track);
+        self.load_library();
+    }
+
+    pub fn add_current(&mut self) {
+        if let Some(track) = self.queue.current().cloned() {
+            self.add_to(track);
+        }
+    }
+
+    pub fn add_to_playlist(&mut self, playlist: &Item) {
+        let Some(track) = self.adding.take() else { return };
+        self.request(Request::AddTo { playlist: playlist.id.clone(), name: playlist.title.clone(), track });
+    }
+
+    /// Makes a playlist with the name typed in the sheet, holding its song.
+    pub fn create_playlist(&mut self) {
+        let name = self.new_playlist.text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let Some(track) = self.adding.take() else { return };
+        self.request(Request::NewPlaylist { name, track });
+    }
+
+    /// The open page, when it is a playlist the account owns, with its entry ids.
+    fn own_collection(&mut self) -> Option<(&mut Collection, Vec<String>)> {
+        let c = self.collection.ready_mut()?;
+        let own = c.own.take()?;
+        Some((c, own))
+    }
+
+    /// Takes a song out of the open playlist at once; a failure loads it back as it is.
+    pub fn remove_entry(&mut self, index: usize) {
+        let Some((c, mut own)) = self.own_collection() else { return };
+        if index >= own.len() || index >= c.tracks.len() {
+            c.own = Some(own);
+            return;
+        }
+        let entry = own.remove(index);
+        let track = c.tracks.remove(index);
+        c.own = Some(own);
+        let playlist = c.id.clone();
+        self.request(Request::Remove { playlist, entry, video: track.id });
+    }
+
+    /// Moves a song of the open playlist from one place to another, at once.
+    pub fn move_entry(&mut self, from: usize, to: usize) {
+        let Some((c, mut own)) = self.own_collection() else { return };
+        let len = own.len().min(c.tracks.len());
+        if from == to || from >= len || to >= len {
+            c.own = Some(own);
+            return;
+        }
+        let entry = own.remove(from);
+        own.insert(to, entry.clone());
+        let track = c.tracks.remove(from);
+        c.tracks.insert(to, track);
+        let before = own.get(to + 1).cloned();
+        c.own = Some(own);
+        let playlist = c.id.clone();
+        self.request(Request::Move { playlist, entry, before });
+    }
+
+    /// Follows a drag of row `index`'s handle; rows are `pitch` points apart. A drop on
+    /// another place moves the song there.
+    pub fn drag_row(&mut self, index: usize, phase: Phase, dy: f32, pitch: f32, cancelled: bool) {
+        let count = self.collection.ready().map_or(0, |c| c.tracks.len());
+        match phase {
+            // A drag whose release never came (its row scrolled away) ends at the next press.
+            Phase::Down => self.dragging = None,
+            Phase::Move => {
+                if self.dragging.is_none() && dy.abs() < SLOP {
+                    return;
+                }
+                let to = (index as f32 + (dy / pitch).round()).clamp(0.0, count.saturating_sub(1) as f32) as usize;
+                self.dragging = Some(Lift { from: index, to, dy });
+            }
+            Phase::Up => {
+                if let Some(lift) = self.dragging.take().filter(|_| !cancelled) {
+                    self.move_entry(lift.from, lift.to);
+                }
+            }
+        }
+    }
+
+    /// How far row `index` sits from its place while a row is dragged: the dragged row with
+    /// the pointer, and the rows it passed a step toward the gap it left.
+    pub fn drag_shift(&self, index: usize, pitch: f32) -> f32 {
+        let Some(Lift { from, to, dy }) = self.dragging else { return 0.0 };
+        if index == from {
+            dy
+        } else if from < index && index <= to {
+            -pitch
+        } else if to <= index && index < from {
+            pitch
+        } else {
+            0.0
+        }
+    }
+
+    /// A playlist changed: the open page loads it again if it shows it, or forgets it.
+    fn playlist_changed(&mut self, id: &str) {
+        if self.collection.ready().is_none_or(|c| !same_playlist(&c.id, id)) {
+            return;
+        }
+        match self.route.clone() {
+            Route::Collection(kind, open) if same_playlist(&open, id) => self.request(Request::Collection(kind, open)),
+            _ => self.collection = Load::Idle,
         }
     }
 
@@ -594,6 +750,7 @@ impl App {
                     let hero = collection.thumb.clone();
                     self.want_art([&hero]);
                 }
+                self.dragging = None;
                 self.collection = Load::from(result);
             }
             Reply::Artist(id, result) => {
@@ -624,6 +781,31 @@ impl App {
                 } else if self.collection.ready().is_some_and(|c| c.id == LIKED) && self.route != Route::Collection(Kind::Playlist, LIKED.into()) {
                     // The liked-songs page is out of date now; load it afresh next time.
                     self.collection = Load::Idle;
+                }
+            }
+            Reply::Added { playlist, name, title, added } => match added {
+                Ok(true) => {
+                    self.notify(format!("Added “{title}” to {name}."));
+                    self.playlist_changed(&playlist);
+                    self.refresh_library();
+                }
+                Ok(false) => self.notify(format!("“{title}” is already in {name}.")),
+                Err(e) => self.notify(format!("Couldn't add “{title}” to {name}: {e}")),
+            },
+            Reply::Created { name, id } => match id {
+                Ok(_) => {
+                    self.notify(format!("Made the playlist {name}."));
+                    self.refresh_library();
+                }
+                Err(e) => self.notify(format!("Couldn't make the playlist {name}: {e}")),
+            },
+            Reply::Edited { playlist, done } => {
+                if let Err(e) = done {
+                    self.notify(format!("Couldn't change the playlist: {e}"));
+                    // Show it as YouTube Music has it.
+                    self.playlist_changed(&playlist);
+                } else {
+                    self.refresh_library();
                 }
             }
             Reply::Lyrics(id, found) => {
@@ -776,6 +958,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.confirm_sign_out {
             s.confirm_sign_out = false;
+        } else if s.adding.is_some() {
+            s.adding = None;
         } else if s.show_help {
             s.show_help = false;
         } else if s.show_now && tx.focused().is_none() {
@@ -803,6 +987,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "n" => s.next(),
             "p" => s.previous(),
             "l" => s.toggle_like(),
+            "a" => s.add_current(),
             "s" => s.queue.shuffle_upcoming(),
             "r" => s.queue.cycle_repeat(),
             "q" => s.show_queue = !s.show_queue,
@@ -871,6 +1056,7 @@ mod tests {
             subtitle: String::new(),
             thumb: None,
             tracks: vec![track("1"), track("2"), track("3")],
+            own: None,
         });
         s.play_from(Source::Collection, 1);
         assert_eq!(s.queue.tracks.len(), 3);
@@ -927,6 +1113,56 @@ mod tests {
         s.search = Load::Loading;
         s.on_reply(Reply::Search("old".into(), Ok(SearchResults::default())));
         assert!(matches!(s.search, Load::Loading));
+    }
+
+    fn owned(titles: &[&str]) -> Collection {
+        Collection {
+            kind: Kind::Playlist,
+            id: "VLPLx".into(),
+            title: "Mine".into(),
+            subtitle: String::new(),
+            thumb: None,
+            tracks: titles.iter().map(|t| track(t)).collect(),
+            own: Some(titles.iter().map(|t| format!("e{t}")).collect()),
+        }
+    }
+
+    #[test]
+    fn moving_and_removing_keep_songs_and_entries_together() {
+        let mut s = app();
+        s.collection = Load::Ready(owned(&["a", "b", "c", "d"]));
+        s.move_entry(0, 2);
+        s.move_entry(3, 0);
+        s.remove_entry(1);
+        let c = s.collection.ready().unwrap();
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["d", "c", "a"]);
+        assert_eq!(c.own.as_deref().unwrap(), ["ed", "ec", "ea"]);
+        s.move_entry(0, 9);
+        s.remove_entry(9);
+        assert_eq!(s.collection.ready().unwrap().tracks.len(), 3, "out of range does nothing");
+    }
+
+    #[test]
+    fn a_failed_edit_says_so_and_an_add_says_where_it_went() {
+        let mut s = app();
+        s.route = Route::Collection(Kind::Playlist, "PLx".into());
+        s.collection = Load::Ready(owned(&["a"]));
+        s.on_reply(Reply::Edited { playlist: "PLx".into(), done: Err("offline".into()) });
+        assert!(s.notice.as_ref().is_some_and(|(m, _)| m.contains("offline")));
+        s.on_reply(Reply::Added { playlist: "PLy".into(), name: "Road".into(), title: "a".into(), added: Ok(false) });
+        assert_eq!(s.notice.as_ref().unwrap().0, "“a” is already in Road.");
+        s.on_reply(Reply::Added { playlist: "PLy".into(), name: "Road".into(), title: "a".into(), added: Ok(true) });
+        assert_eq!(s.notice.as_ref().unwrap().0, "Added “a” to Road.");
+    }
+
+    #[test]
+    fn adding_needs_a_sign_in() {
+        let mut s = app();
+        s.add_to(track("a"));
+        assert!(s.adding.is_none() && s.notice.is_some());
+        s.signed_in = true;
+        s.add_to(track("a"));
+        assert!(s.adding.is_some());
     }
 
     #[test]

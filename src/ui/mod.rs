@@ -8,7 +8,7 @@ mod now;
 mod pages;
 mod parts;
 
-use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, icon, row, spacer, text};
+use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use crate::app::{App, Route, Source};
 use crate::model::{Kind, LIKED};
@@ -77,6 +77,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if s.confirm_sign_out {
         root = root.child(confirm_sign_out(s));
+    }
+    if s.adding.is_some() {
+        root = root.child(add_sheet(s));
     }
     root
 }
@@ -165,12 +168,13 @@ fn queue(s: &App) -> El {
         .child(body)
 }
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("Space", "Play or pause"),
     ("N  /  P", "Next or previous track"),
     ("←  /  →", "Seek 5 seconds"),
     ("+  /  -", "Volume"),
     ("L", "Like the current song"),
+    ("A", "Add the current song to a playlist"),
     ("S", "Shuffle what's queued"),
     ("R", "Repeat: off, all, one"),
     ("Q", "Show or hide the queue"),
@@ -210,6 +214,50 @@ fn confirm_sign_out(s: &App) -> El {
             .child(parts::button(s, "sign-out-confirm", "Sign out", Some(&icons::SIGN_OUT), true)
                 .on_press(|s: &mut App| s.sign_out())));
     overlay("sign-out-dialog", card, |s| s.confirm_sign_out = false)
+}
+
+/// Picks one of the account's playlists for a song, or names a new one to make with it.
+fn add_sheet(s: &App) -> El {
+    let p = &s.pal;
+    let Some(track) = &s.adding else { return el() };
+    let mut list = col().gap(2.0);
+    let own: Vec<&crate::model::Item> = s.library.ready().map_or(Vec::new(), |l| l.own_playlists().collect());
+    for (i, playlist) in own.iter().enumerate() {
+        let pick = (*playlist).clone();
+        list = list.child(row().key(format!("add-to-{i}")).role("button").label(playlist.title.clone())
+            .h(52.0).px(8.0).gap(12.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer).hover(p.text.alpha(0.07))
+            .child(parts::art(s, &playlist.thumb, 38.0, p.r(6.0)))
+            .child(col().grow(1.0).min_w(0.0).gap(1.0)
+                .child(text(playlist.title.clone()).font(parts::STRONG).color(p.text).truncate())
+                .child(text(playlist.subtitle.clone()).font(SMALL).color(p.dim).truncate()))
+            .on_press(move |s: &mut App| s.add_to_playlist(&pick)));
+    }
+    let empty = match &s.library {
+        crate::app::Load::Ready(_) if own.is_empty() => Some("You have no playlists yet. Name one below."),
+        crate::app::Load::Ready(_) => None,
+        crate::app::Load::Failed(_) => Some("Couldn't load your playlists. You can still make a new one."),
+        _ => Some("Loading your playlists…"),
+    };
+    let field = text_input(&s.new_playlist, BODY).key("new-playlist-field").label("New playlist name").single_line().grow(1.0).min_w(0.0)
+        .color(p.text).placeholder("New playlist name", p.faint)
+        .on_edit(|s: &mut App| &mut s.new_playlist)
+        .on_submit(|s: &mut App, _: &mut Tx| s.create_playlist());
+    let mut card = card(s, "add-card").w(440.0).gap(16.0)
+        .child(col().gap(4.0)
+            .child(text("Add to playlist").font(H2).color(p.text))
+            .child(text(format!("{} · {}", track.title, track.artist)).font(SMALL).color(p.dim).truncate()));
+    card = match empty {
+        Some(note) => card.child(text(note).font(BODY).color(p.faint).wrap()),
+        None => card.child(col().key("add-list").w_full().max_h(330.0).scroll(ScrollSpec { stick_bottom: false }).child(list)),
+    };
+    card = card.child(row().w_full().gap(10.0).center_y()
+        .child(row().h(40.0).px(12.0).center_y().grow(1.0).min_w(0.0).radius(p.r(10.0)).fill(p.text.alpha(0.06))
+            .border_gradient(1.0, p.text.alpha(0.14), p.text.alpha(0.05))
+            .child(icon(&icons::PLUS, 15.0).color(p.faint).mr(8.0))
+            .child(field))
+        .child(parts::button(s, "create-playlist", "Create", None, !s.new_playlist.text.trim().is_empty())
+            .on_press(|s: &mut App| s.create_playlist())));
+    overlay("add-dialog", card, |s| s.adding = None)
 }
 
 fn help(s: &App) -> El {
@@ -330,6 +378,61 @@ mod tests {
         click(&mut rt, "sign-out");
         click(&mut rt, "sign-out-card");
         assert!(rt.state.confirm_sign_out, "a press inside the card leaves it open");
+    }
+
+    fn titles(rt: &Runtime<App>) -> Vec<String> {
+        rt.state.collection.ready().unwrap().tracks.iter().map(|t| t.title.clone()).collect()
+    }
+
+    #[test]
+    fn the_add_sheet_offers_only_owned_playlists_and_closes_on_a_pick() {
+        let mut rt = runtime(fixtures::album);
+        click(&mut rt, "add-3");
+        assert_eq!(rt.state.adding.as_ref().unwrap().title, "Goldenrod");
+        assert!(rt.find("add-to-2").is_some() && rt.find("add-to-3").is_none(), "three of five playlists are the account's");
+        let ([x, y, _, _], _) = rt.presented("add-card").unwrap();
+        rt.pointer_down(x + 8.0, y + 8.0);
+        rt.pointer_up(x + 8.0, y + 8.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.adding.is_some(), "a press inside the sheet leaves it open");
+        click(&mut rt, "create-playlist");
+        assert!(rt.state.adding.is_some(), "a new playlist needs a name");
+        click(&mut rt, "add-to-1");
+        assert!(rt.state.adding.is_none());
+        click(&mut rt, "add-current");
+        assert_eq!(rt.state.adding.as_ref().unwrap().title, "Slow Orbit", "the bar adds the playing song");
+    }
+
+    #[test]
+    fn only_an_owned_playlist_has_handles_and_crosses() {
+        let rt = runtime(fixtures::album);
+        assert!(rt.find("grip-0").is_none() && rt.find("remove-0").is_none());
+        let mut rt = runtime(fixtures::playlist);
+        click(&mut rt, "remove-1");
+        assert_eq!(titles(&rt)[..2], ["Paper Lanterns", "Kitchen Radio"]);
+        let own = rt.state.collection.ready().unwrap().own.clone().unwrap();
+        assert_eq!(own[..2], ["entry-0", "entry-2"], "the entries follow their songs");
+        assert!(rt.state.queue.current().is_some_and(|t| t.title == "Slow Orbit"), "the press didn't play the row");
+    }
+
+    #[test]
+    fn dragging_a_handle_moves_the_song_where_it_is_dropped() {
+        let mut rt = runtime(fixtures::playlist);
+        let (x, y) = rt.find("grip-0").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        // Two and a bit rows down: over the third place.
+        for step in 1..=10 {
+            rt.pointer_move(x, y + 11.5 * step as f32);
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.dragging.map(|d| (d.from, d.to)), Some((0, 2)));
+        rt.pointer_up(x, y + 115.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.dragging, None);
+        assert_eq!(titles(&rt)[..3], ["Slow Orbit", "Kitchen Radio", "Paper Lanterns"]);
+        assert_eq!(rt.state.collection.ready().unwrap().own.as_ref().unwrap()[..3], ["entry-1", "entry-2", "entry-0"]);
+        assert_eq!(rt.state.queue.tracks.len(), 10, "the drop didn't play anything");
     }
 
     #[test]

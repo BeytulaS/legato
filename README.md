@@ -20,9 +20,11 @@ It is not made, supported or endorsed by Google.
   when it has timed ones and YouTube Music's own untimed words otherwise. LRCLIB is sent
   the song's title, artist, album and length, and only when the view is open.
 - Your library, liked songs and likes, once you sign in.
+- Add any song to one of your playlists, or to a new one, from its row or the bar. On your
+  own playlists, take songs out and drag them into a new order by the handle at the left.
 - Media keys and the desktop's bar, through MPRIS.
 
-It leaves out uploads, playlist editing, video, downloads and podcasts.
+It leaves out uploads, renaming and deleting playlists, video, downloads and podcasts.
 
 ## Install
 
@@ -56,6 +58,7 @@ Searching and playing work without signing in.
 | ← / → | Seek 5 seconds |
 | + / - | Volume |
 | L | Like the current song |
+| A | Add the current song to a playlist |
 | S | Shuffle what's queued |
 | R | Repeat: off, all, one |
 | Q | Show or hide the queue |
@@ -81,6 +84,9 @@ cargo run                      # the window
 cargo test                     # unit and interface tests, no network
 cargo test -- --ignored live   # the same calls against YouTube Music and mpv, without sound
 ```
+
+With a saved sign-in, `live_playlist_edits` makes a private playlist named "Groove test (safe
+to delete)" in that account, edits it and deletes it again.
 
 Every screen renders without a window, a network or an account, from made-up data:
 

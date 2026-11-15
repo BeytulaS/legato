@@ -106,6 +106,8 @@ fn base(s: &mut App) {
         albums: albums(),
         artists: ["Nine Violet", "Odile Faure", "Cedar Assembly"]
             .iter().enumerate().map(|(i, t)| item(Kind::Artist, i, t, "128K subscribers")).collect(),
+        // The first three playlists are the account's own.
+        own: (0..3).map(|i| format!("{:?}-{i}", Kind::Playlist)).collect(),
     });
 }
 
@@ -164,7 +166,32 @@ pub fn album(s: &mut App) {
         subtitle: "Marlow & the Tide · 2023 · 10 songs · 41 minutes".into(),
         thumb: cover(0),
         tracks: tracks(),
+        own: None,
     });
+}
+
+/// One of the account's own playlists, whose songs can be moved and taken out.
+pub fn playlist(s: &mut App) {
+    base(s);
+    playing(s);
+    s.route = Route::Collection(Kind::Playlist, "Playlist-0".into());
+    s.back.push(Route::Library);
+    let tracks = tracks();
+    s.collection = Load::Ready(Collection {
+        kind: Kind::Playlist,
+        id: "Playlist-0".into(),
+        title: "Morning coffee".into(),
+        subtitle: "You · 10 songs · 38 minutes".into(),
+        thumb: cover(9),
+        own: Some((0..tracks.len()).map(|i| format!("entry-{i}")).collect()),
+        tracks,
+    });
+}
+
+/// The sheet that adds the playing song to a playlist.
+pub fn add(s: &mut App) {
+    album(s);
+    s.adding = s.queue.current().cloned();
 }
 
 pub fn artist(s: &mut App) {

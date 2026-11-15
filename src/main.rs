@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod art;
+mod edit;
 mod fixtures;
 mod home;
 mod lyrics;
@@ -56,6 +57,8 @@ fn main() {
             ("home", fixtures::home),
             ("search", fixtures::search),
             ("album", fixtures::album),
+            ("playlist", fixtures::playlist),
+            ("add", fixtures::add),
             ("artist", fixtures::artist),
             ("library", fixtures::library),
             ("queue", fixtures::queue),

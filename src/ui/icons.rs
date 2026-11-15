@@ -69,5 +69,10 @@ icons! {
     DOWN = "groove-down": stroke!("M6 9l6 6 6-6");
     LYRICS = "groove-lyrics": stroke!("M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z", "M19 10v2a7 7 0 0 1-14 0v-2", "M12 19v3");
     SIGN_OUT = "groove-sign-out": stroke!("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "M16 17l5-5-5-5", "M21 12H9");
+    ADD_TO = "groove-add-to": stroke!("M11 12H3", "M16 6H3", "M16 18H3", "M18 9v6", "M21 12h-6");
+    PLUS = "groove-plus": stroke!("M12 5v14", "M5 12h14");
+    REMOVE = "groove-remove": stroke!("M18 6L6 18", "M6 6l12 12");
+    // Six dots, the handle a row is dragged by.
+    GRIP = "groove-grip": stroke!("M9 6h.01", "M15 6h.01", "M9 12h.01", "M15 12h.01", "M9 18h.01", "M15 18h.01");
     USER = "groove-user": stroke!("M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z");
 }

@@ -37,8 +37,12 @@ fn now_playing(s: &App) -> El {
             .child(text(track.title.clone()).key("now-title").font(STRONG).color(p.text).truncate())
             .child(text(track.artist.clone()).key("now-artist").font(SMALL).color(p.dim).truncate()))
         .on_press(|s: &mut App| s.toggle_now());
-    side.child(opener)
-        .child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink)
+    let mut side = side.child(opener);
+    if s.signed_in {
+        side = side.child(icon_button(s, "add-current", "Add to playlist", &icons::ADD_TO, 16.0, p.dim)
+            .on_press(|s: &mut App| s.add_current()));
+    }
+    side.child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink)
             .on_press(|s: &mut App| s.toggle_like()))
 }
 

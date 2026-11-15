@@ -63,7 +63,22 @@ pub fn is_current(s: &App, track: &Track) -> bool {
     s.queue.current().is_some_and(|c| c.id == track.id)
 }
 
-/// One track. Pressing it plays it with the rest of its list; the heart likes it.
+/// Whether `source`'s rows can be moved and removed: the open page is a playlist the account owns.
+pub fn editable(s: &App, source: Source) -> bool {
+    source == Source::Collection && s.collection.ready().is_some_and(|c| c.own.is_some())
+}
+
+/// A small button in a row that shows while the row is hovered.
+fn row_button(s: &App, label: &str, glyph: &'static Icon) -> El {
+    let p = &s.pal;
+    col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08)).cursor(Cursor::Pointer)
+        .label(label.to_string()).role("button").group_opacity(0.0, 1.0)
+        .child(icon(glyph, 15.0).color(p.dim))
+}
+
+/// One track. Pressing it plays it with the rest of its list; the heart likes it, and the
+/// button beside it adds it to a playlist. On a playlist the account owns, a handle drags it
+/// to another place and a cross takes it out.
 pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     let p = &s.pal;
     let current = match source {
@@ -90,11 +105,16 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     let names = col().grow(3.0).min_w(0.0).gap(1.0)
         .child(text(track.title.clone()).font(STRONG).color(ink).truncate())
         .child(text(track.artist.clone()).font(SMALL).color(p.dim).truncate());
+    let editable = editable(s, source);
+    let dragged = editable && s.dragging.is_some_and(|d| d.from == index);
     let mut line = row().w_full().h(52.0).px(10.0).gap(14.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
-        .fill(if current { p.accent.alpha(0.09) } else { Color::TRANSPARENT })
+        .fill(if dragged { p.raised } else if current { p.accent.alpha(0.09) } else { Color::TRANSPARENT })
         .hover(p.text.alpha(0.05))
-        .child(lead)
-        .child(names);
+        .hover_group();
+    if editable {
+        line = line.pl(0.0).gap(8.0).child(grip(s, index));
+    }
+    line = line.child(lead).child(names);
     if !compact {
         if let Some(album) = track.album.as_ref().filter(|_| !on_album) {
             line = line.child(text(album.clone()).font(SMALL).color(p.faint).truncate().grow(2.0).min_w(0.0));
@@ -102,20 +122,52 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
         let id = track.id.clone();
         let liked = track.liked;
         let heart = if liked { icon(&icons::HEART_FULL, 15.0).color(p.accent) } else { icon(&icons::HEART, 15.0).color(p.faint.alpha(0.5)) };
+        if s.signed_in {
+            let add = track.clone();
+            line = line.child(row_button(s, "Add to playlist", &icons::ADD_TO).key(format!("add-{index}"))
+                .on_press(move |s: &mut App| s.add_to(add.clone())));
+        }
         line = line.child(col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08))
             .label(if liked { "Unlike" } else { "Like" }.to_string()).role("button")
             .child(heart)
             .on_press(move |s: &mut App| s.like(id.clone(), !liked)));
+        if editable {
+            line = line.child(row_button(s, "Remove from playlist", &icons::REMOVE).key(format!("remove-{index}"))
+                .on_press(move |s: &mut App| s.remove_entry(index)));
+        }
     }
     line = line.child(text(track.duration.clone()).font(FIGURE).color(p.faint).w(TIME).align(rune::Align::End));
     // The row's padding sits inside it, as virtual lists need.
-    col().w_full().py(1.0).child(line.on_press(move |s: &mut App| s.play_from(source, index)))
+    let mut slot = col().w_full().py(1.0).child(line.on_press(move |s: &mut App| s.play_from(source, index)));
+    if editable {
+        slot = slot.offset(0.0, s.drag_shift(index, PITCH));
+        if dragged {
+            slot = slot.raise().shadow(10.0, 28.0, Color::BLACK.alpha(0.3));
+        }
+    }
+    slot
+}
+
+/// The handle a playlist's row is dragged by to a new place.
+fn grip(s: &App, index: usize) -> El {
+    let p = &s.pal;
+    col().key(format!("grip-{index}")).w(GRIP).h(52.0).center().cursor(Cursor::Grab).label("Move".to_string())
+        .group_opacity(0.35, 1.0)
+        .child(icon(&icons::GRIP, 15.0).color(p.dim))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            // The rows it passes spring aside; it follows the pointer exactly.
+            tx.animated();
+            s.drag_row(index, d.phase, d.dy, PITCH, d.cancelled());
+        })
 }
 
 /// Column widths shared by the rows and the header over them.
 pub const LEAD: f32 = 40.0;
 pub const HEART: f32 = 30.0;
 pub const TIME: f32 = 40.0;
+pub const GRIP: f32 = 22.0;
+/// Rows of a track list, from the top of one to the top of the next.
+const PITCH: f32 = 54.0;
 
 /// A scrolling list of `source`'s tracks, building only the rows on screen. `header` scrolls
 /// away with the first rows.
@@ -126,7 +178,7 @@ pub fn track_list(s: &App, source: Source, key: String, header: Option<fn(&App) 
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
-            54.0,
+            PITCH,
             move |s: &App, i| -> Cow<'_, str> {
                 match s.tracks(source).get(i.wrapping_sub(lead)) {
                     Some(track) if i >= lead => format!("{i}-{}", track.id).into(),

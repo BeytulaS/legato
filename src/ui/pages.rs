@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use super::icons;
-use super::parts::{BODY, CAPS, H1, HEART, LEAD, SMALL, TIME, art, button, heading, icon_button, message, shelf, track_list, track_row};
+use super::parts::{BODY, CAPS, GRIP, H1, HEART, LEAD, SMALL, TIME, art, button, editable, heading, icon_button, message, shelf, track_list, track_row};
 use crate::app::{App, Load, Route, Source};
 use crate::model::{Item, Kind, LIKED};
 
@@ -14,7 +14,7 @@ pub fn main(s: &App) -> El {
         Route::Library => library(s),
         Route::Collection(..) => collection(s),
         Route::Artist(_) => artist(s),
-        Route::SignIn => sign_in(s),
+        Route::SignIn => sign_in(s), 
     };
     let mut main = col().key("main").grow(1.0).min_w(0.0).h_full();
     if let Some(glow) = glow(s) {
@@ -155,13 +155,27 @@ fn collection_hero(s: &App) -> El {
     let kind = if c.kind == Kind::Album { "ALBUM" } else { "PLAYLIST" };
     let p = &s.pal;
     let label = |t: &str| text(t.to_string()).font(CAPS).color(p.faint);
-    let mut columns = row().w_full().h(30.0).px(10.0).gap(14.0).center_y()
+    // The same columns as the rows under it, which have a handle and a cross on a playlist
+    // the account owns.
+    let own = editable(s, Source::Collection);
+    let mut columns = row().w_full().h(30.0).px(10.0).gap(14.0).center_y();
+    if own {
+        columns = columns.pl(0.0).gap(8.0).child(el().w(GRIP));
+    }
+    columns = columns
         .child(row().w(LEAD).justify_end().child(label("#")))
         .child(label("TITLE").grow(3.0).min_w(0.0));
     if c.kind != Kind::Album {
         columns = columns.child(label("ALBUM").grow(2.0).min_w(0.0));
     }
-    columns = columns.child(el().w(HEART)).child(row().w(TIME).justify_end().child(icon(&icons::CLOCK, 13.0).color(p.faint)));
+    if s.signed_in {
+        columns = columns.child(el().w(HEART));
+    }
+    columns = columns.child(el().w(HEART));
+    if own {
+        columns = columns.child(el().w(HEART));
+    }
+    columns = columns.child(row().w(TIME).justify_end().child(icon(&icons::CLOCK, 13.0).color(p.faint)));
     col().w_full().pt(TOP)
         .child(hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, Source::Collection))
         .child(col().w_full().pb(6.0).child(columns).child(el().w_full().h(1.0).fill(p.line)))

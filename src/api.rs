@@ -33,6 +33,14 @@ pub enum Request {
     /// The tracks YouTube Music would play after this one.
     Radio(String),
     Rate(String, bool),
+    /// Adds a song to one of the account's playlists, named for the message that follows.
+    AddTo { playlist: String, name: String, track: Track },
+    /// Makes a playlist with this name, holding the song.
+    NewPlaylist { name: String, track: Track },
+    /// Takes an entry out of a playlist.
+    Remove { playlist: String, entry: String, video: String },
+    /// Moves an entry to before another, or to the end.
+    Move { playlist: String, entry: String, before: Option<String> },
     Art(String),
     /// The words to a track, which plays for this many seconds (0 when unknown).
     Lyrics(Track, f64),
@@ -52,6 +60,11 @@ pub enum Reply {
     Artist(String, Res<Artist>),
     Radio(String, Res<Vec<Track>>),
     Rated(String, bool, Res<()>),
+    /// Whether the song went in (false: it was already there).
+    Added { playlist: String, name: String, title: String, added: Res<bool> },
+    Created { name: String, id: Res<String> },
+    /// A removal or a move on this playlist.
+    Edited { playlist: String, done: Res<()> },
     Art(String, Option<Vec<u8>>, Option<f32>),
     /// None when no one has the words to it.
     Lyrics(String, Res<Option<Lyrics>>),
@@ -216,6 +229,38 @@ impl Worker {
                 };
                 Reply::Rated(id, liked, done)
             }
+            Request::AddTo { playlist, name, track } => {
+                let added = match &client {
+                    Client::SignedIn(yt) => edit(yt, &playlist, vec![crate::edit::add(&track.id)]).await,
+                    _ => Err(SIGN_IN_TO_EDIT.into()),
+                };
+                Reply::Added { playlist, name, title: track.title, added }
+            }
+            Request::NewPlaylist { name, track } => {
+                let id = match &client {
+                    Client::SignedIn(yt) => {
+                        let query = ytmapi_rs::query::CreatePlaylistQuery::new(&name, None, ytmapi_rs::query::playlist::PrivacyStatus::Private)
+                            .with_video_ids([VideoID::from_raw(track.id.as_str())]);
+                        yt.create_playlist(query).await.map(|id| id.get_raw().to_string()).map_err(text)
+                    }
+                    _ => Err(SIGN_IN_TO_EDIT.into()),
+                };
+                Reply::Created { name, id }
+            }
+            Request::Remove { playlist, entry, video } => {
+                let done = match &client {
+                    Client::SignedIn(yt) => edit(yt, &playlist, vec![crate::edit::remove(&entry, &video)]).await.map(|_| ()),
+                    _ => Err(SIGN_IN_TO_EDIT.into()),
+                };
+                Reply::Edited { playlist, done }
+            }
+            Request::Move { playlist, entry, before } => {
+                let done = match &client {
+                    Client::SignedIn(yt) => edit(yt, &playlist, vec![crate::edit::move_before(&entry, before.as_deref())]).await.map(|_| ()),
+                    _ => Err(SIGN_IN_TO_EDIT.into()),
+                };
+                Reply::Edited { playlist, done }
+            }
             Request::Lyrics(track, duration) => {
                 let query = words::Query { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), duration };
                 // LRCLIB first, since it has the timings; YouTube Music's own words are untimed.
@@ -374,6 +419,22 @@ async fn home<A: AuthToken>(yt: &YtMusic<A>, query: &crate::home::HomeQuery) -> 
     Ok(crate::home::read(&page))
 }
 
+const SIGN_IN_TO_EDIT: &str = "Sign in to change playlists.";
+
+/// Sends edits to one playlist. False when an add was turned down because the song was
+/// already there.
+async fn edit(yt: &YtMusic<BrowserToken>, playlist: &str, actions: Vec<serde_json::Value>) -> Res<bool> {
+    use crate::edit::Outcome;
+    let query = crate::edit::EditQuery { playlist: playlist.to_string(), actions };
+    let raw = yt.raw_json_query::<crate::edit::EditQuery>(query).await.map_err(text)?;
+    let answer: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    match crate::edit::outcome(&answer) {
+        Outcome::Done => Ok(true),
+        Outcome::AlreadyThere => Ok(false),
+        Outcome::Failed => Err("YouTube Music turned the change down.".into()),
+    }
+}
+
 /// Whether YouTube served a request as a signed-in account, from the `logged_in` flag it
 /// reports with every response.
 async fn signed_in(yt: &YtMusic<BrowserToken>) -> Res<bool> {
@@ -396,9 +457,16 @@ fn browse_id(id: &str) -> String {
 }
 
 async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
-    let (playlists, albums, artists) =
-        tokio::join!(yt.get_library_playlists(), yt.get_library_albums(), yt.get_library_artist_subscriptions());
+    let (playlists, albums, artists, page) = tokio::join!(
+        yt.get_library_playlists(),
+        yt.get_library_albums(),
+        yt.get_library_artist_subscriptions(),
+        yt.raw_json_query(ytmapi_rs::query::GetLibraryPlaylistsQuery)
+    );
+    // Which playlists are the account's own only shows in the page itself.
+    let own = page.ok().and_then(|raw| serde_json::from_str(&raw).ok()).map_or(Vec::new(), |page| crate::edit::owned(&page));
     Ok(Library {
+        own,
         playlists: playlists.map_err(text)?.into_iter().filter(|p| p.playlist_id.get_raw().trim_start_matches("VL") != LIKED).map(|p| Item {
             kind: Kind::Playlist,
             id: p.playlist_id.get_raw().to_string(),
@@ -443,6 +511,7 @@ async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
         title: album.title,
         thumb: thumb(&album.thumbnails, HERO),
         tracks,
+        own: None,
     })
 }
 
@@ -479,35 +548,63 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
     }
 }
 
-/// Every page of a playlist, up to a size no one scrolls past.
-async fn playlist_tracks<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
+/// Every page of a playlist, up to a size no one scrolls past, and for one the account owns,
+/// the entry id of each track.
+async fn playlist_tracks<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<(Vec<Track>, Option<Vec<String>>)> {
     let browse = browse_id(id);
     let query = GetPlaylistTracksQuery::new(PlaylistID::from_raw(&browse));
-    let mut pages = std::pin::pin!(yt.stream(&query));
-    let mut tracks = Vec::new();
+    // The pages are read raw, because the entry ids are in them but not in what ytmapi-rs
+    // parses out of them; each is then parsed as ytmapi-rs would.
+    let mut pages = std::pin::pin!(yt.raw_json_stream(&query));
+    let (mut tracks, mut entries, mut own, mut first) = (Vec::new(), Vec::new(), false, true);
     while tracks.len() < 5000 {
-        match pages.try_next().await {
-            Ok(Some(page)) => tracks.extend(page.into_iter().filter_map(playlist_track)),
+        let raw = match pages.try_next().await {
+            Ok(Some(raw)) => raw,
             Ok(None) => break,
             // A later page failing still leaves the pages that loaded.
             Err(_) if !tracks.is_empty() => break,
             Err(e) => return Err(text(e)),
+        };
+        let page: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let items = if std::mem::take(&mut first) {
+            own = crate::edit::editable(&page);
+            ytmapi_rs::process_json::<GetPlaylistTracksQuery, A>(raw, &query)
+        } else {
+            // The continuation's own token only matters for asking; reading ignores it.
+            let more = ytmapi_rs::query::GetContinuationsQuery::new_mock_unchecked(&query);
+            ytmapi_rs::process_json::<ytmapi_rs::query::GetContinuationsQuery<GetPlaylistTracksQuery>, A>(raw, more)
+        };
+        let items = match items {
+            Ok(items) => items,
+            Err(_) if !tracks.is_empty() => break,
+            Err(e) => return Err(text(e)),
+        };
+        // Unavailable songs are left out of the tracks, so each track takes the next entry
+        // with its video id.
+        let mut found = crate::edit::entries(&page).into_iter();
+        for track in items.into_iter().filter_map(playlist_track) {
+            match found.by_ref().find(|(video, _)| *video == track.id) {
+                Some((_, entry)) => entries.push(entry),
+                // Without every entry, an edit could name the wrong one.
+                None => own = false,
+            }
+            tracks.push(track);
         }
     }
-    Ok(tracks)
+    Ok((tracks, own.then_some(entries)))
 }
 
 async fn playlist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
     let browse = browse_id(id);
     let (details, tracks) = tokio::join!(yt.get_playlist_details(PlaylistID::from_raw(&browse)), playlist_tracks(yt, id));
-    let tracks = tracks?;
+    let (tracks, own) = tracks?;
     let (title, subtitle, art) = match details {
         Ok(d) => (d.title, joined(&[&d.author, &d.track_count_text, &d.duration]), thumb(&d.thumbnails, HERO)),
         // The liked-songs playlist has tracks but no details page.
         Err(_) if id == LIKED => ("Liked songs".to_string(), format!("{} songs", tracks.len()), None),
         Err(_) => ("Playlist".to_string(), format!("{} songs", tracks.len()), None),
     };
-    Ok(Collection { kind: Kind::Playlist, id: id.to_string(), title, subtitle, thumb: art, tracks })
+    Ok(Collection { kind: Kind::Playlist, id: id.to_string(), title, subtitle, thumb: art, tracks, own })
 }
 
 async fn artist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Artist> {
@@ -707,6 +804,59 @@ mod tests {
                     println!("{title} / {:?} {}…: {:?}", item.kind, kind_prefix.1, opened);
                 }
             }
+        });
+    }
+
+    /// Makes a private playlist, edits it the ways the app does, and deletes it:
+    /// `cargo test -- --ignored live_playlist_edits`. It touches no other playlist, except to
+    /// delete one with the same name an earlier run left behind.
+    #[test]
+    #[ignore = "needs the network and a saved sign-in"]
+    fn live_playlist_edits() {
+        const NAME: &str = "Groove test (safe to delete)";
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cookie = std::fs::read_to_string(cookie_path().unwrap()).expect("no saved sign-in");
+            let yt = YtMusic::from_cookie(with_consent(&cookie)).await.unwrap();
+            for left in library(&yt).await.unwrap().own_playlists().filter(|p| p.title == NAME) {
+                println!("deleting a playlist an earlier run left");
+                yt.delete_playlist(PlaylistID::from_raw(left.id.trim_start_matches("VL"))).await.unwrap();
+            }
+            let songs = search(&yt, "daft punk discovery").await.unwrap().songs;
+            let ids: Vec<&str> = songs.iter().take(3).map(|t| t.id.as_str()).collect();
+            let create = ytmapi_rs::query::CreatePlaylistQuery::new(NAME, None, ytmapi_rs::query::playlist::PrivacyStatus::Private)
+                .with_video_ids([VideoID::from_raw(ids[0])]);
+            let id = yt.create_playlist(create).await.unwrap().get_raw().to_string();
+            // Checks return errors rather than panic, so the playlist is deleted whatever happens.
+            macro_rules! check {
+                ($left:expr, $right:expr, $what:literal) => {
+                    let (l, r) = ($left, $right);
+                    if l != r { return Err(format!("{}: {:?} != {:?}", $what, l, r)); }
+                };
+            }
+            let result = async {
+                let order = |c: &Collection| c.tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+                check!(edit(&yt, &id, vec![crate::edit::add(ids[1])]).await, Ok(true), "add");
+                check!(edit(&yt, &id, vec![crate::edit::add(ids[2])]).await, Ok(true), "add");
+                check!(edit(&yt, &id, vec![crate::edit::add(ids[0])]).await, Ok(false), "a duplicate is turned down");
+                let c = playlist(&yt, &id).await?;
+                check!(order(&c), ids.clone(), "three songs, the duplicate skipped");
+                let own = c.own.clone().ok_or("the account should own its new playlist")?;
+                // The first to the end, then back before the second.
+                edit(&yt, &id, vec![crate::edit::move_before(&own[0], None)]).await?;
+                check!(order(&playlist(&yt, &id).await?), [ids[1], ids[2], ids[0]], "moved to the end");
+                edit(&yt, &id, vec![crate::edit::move_before(&own[0], Some(&own[1]))]).await?;
+                check!(order(&playlist(&yt, &id).await?), [ids[0], ids[1], ids[2]], "moved back");
+                edit(&yt, &id, vec![crate::edit::remove(&own[1], ids[1])]).await?;
+                check!(order(&playlist(&yt, &id).await?), [ids[0], ids[2]], "removed");
+                let lib = library(&yt).await?;
+                check!(lib.own.iter().any(|o| *o == id), true, "the library knows it's ours");
+                check!(lib.own_playlists().any(|p| p.id == LIKED), false, "liked songs isn't offered");
+                println!("owned playlists: {}", lib.own.len());
+                Ok::<_, String>(())
+            }.await;
+            yt.delete_playlist(PlaylistID::from_raw(id.as_str())).await.unwrap();
+            result.unwrap();
         });
     }
 }

@@ -47,6 +47,9 @@ pub struct Collection {
     pub subtitle: String,
     pub thumb: Option<String>,
     pub tracks: Vec<Track>,
+    /// For a playlist the account owns, the id of each of its entries, beside `tracks`: what
+    /// removing or moving a song names. None for anything it can't change.
+    pub own: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +68,15 @@ pub struct Library {
     pub playlists: Vec<Item>,
     pub albums: Vec<Item>,
     pub artists: Vec<Item>,
+    /// The ids of the playlists the account owns, which songs can be added to.
+    pub own: Vec<String>,
+}
+
+impl Library {
+    /// The playlists songs can be added to, in the library's order.
+    pub fn own_playlists(&self) -> impl Iterator<Item = &Item> {
+        self.playlists.iter().filter(|p| self.own.iter().any(|id| id == p.id.strip_prefix("VL").unwrap_or(&p.id)))
+    }
 }
 
 /// Something on a home shelf: a page to open, or a song or video that plays when pressed.
