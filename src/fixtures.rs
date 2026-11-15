@@ -247,12 +247,14 @@ const WORDS: [&str; 16] = [
     "Round a light we cannot see",
 ];
 
-/// Zen, caught mid-song: the bars as a loud bar of music with a strong bass leaves them.
+/// Zen, caught mid-song: the wave as a loud bar of music with a strong bass leaves it.
 pub fn zen(s: &mut App) {
     base(s);
     playing(s);
     s.zen = true;
     s.meter.shown = [0.92, 0.85, 0.62, 0.7, 0.55, 0.48, 0.36, 0.22];
+    s.meter.swell = 0.7;
+    s.meter.drift = 3.0;
 }
 
 pub fn now(s: &mut App) {

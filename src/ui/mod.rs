@@ -220,7 +220,7 @@ const KEYS: [(&str, &str); 17] = [
     ("R", "Repeat: off, all, one"),
     ("Q", "Show or hide the queue"),
     ("F", "Now playing, with lyrics"),
-    ("Z", "Zen: the cover and bars that move with the sound"),
+    ("Z", "Zen: the cover and a wave that moves with the sound"),
     ("/  or  Ctrl+K", "Search"),
     ("Backspace", "Back"),
     ("Esc", "Leave the search field"),
@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn zen_shows_only_the_song_and_bars_that_follow_the_sound() {
+    fn zen_shows_only_the_song_and_its_wave() {
         let mut rt = runtime(fixtures::album);
         press(&mut rt, rune::Key::Text("z".into()));
         assert!(rt.state.zen);
@@ -517,15 +517,7 @@ mod tests {
             assert!(rt.find(gone).is_none(), "{gone} shows in zen");
         }
         assert!(rt.find("zen-cover").is_some() && rt.find("zen-title").is_some());
-        let height = |rt: &Runtime<App>| rt.presented("zen-bars").map(|_| ());
-        assert!(height(&rt).is_some());
-        // The middle bars stand with the bass and the outer ones with the treble.
-        rt.state.meter.shown = [1.0, 1.0, 0.5, 0.5, 0.2, 0.2, 0.0, 0.0];
-        rt.frame(1.0 / 60.0);
-        let bars: Vec<f32> = rt.elements().into_iter().filter(|e| e.path.contains("zen-bars")).map(|e| e.rect[3]).collect();
-        assert!(bars.len() >= 40, "{}", bars.len());
-        let middle = bars.iter().cloned().fold(0.0, f32::max);
-        assert!(middle > 60.0 && bars.iter().cloned().fold(f32::MAX, f32::min) < 10.0, "{bars:?}");
+        assert!(rt.presented("zen-wave").is_some());
         press(&mut rt, rune::Key::Escape);
         assert!(!rt.state.zen && rt.find("play").is_some());
     }
@@ -583,15 +575,15 @@ mod tests {
         let mut rt = runtime(fixtures::album);
         rt.update(|s, _| s.flip(|x| &mut x.bars));
         press(&mut rt, rune::Key::Text("z".into()));
-        assert!(rt.state.zen && rt.find("zen-cover").is_some() && rt.find("zen-bars").is_none());
-        // Sound that was measured before the bars went off moves nothing.
-        rt.update(|s, _| s.meter.shown = [1.0; 8]);
+        assert!(rt.state.zen && rt.find("zen-cover").is_some() && rt.find("zen-wave").is_none());
+        // Sound that was measured before the wave went off moves nothing.
+        rt.update(|s, _| { s.meter.shown = [1.0; 8]; s.meter.swell = 1.0; });
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.presented_pose("zen-cover").map(|pose| pose.scale()), Some(1.0));
         // Turned back on with zen open, they show at once.
         rt.update(|s, _| s.flip(|x| &mut x.bars));
         rt.frame(1.0 / 60.0);
-        assert!(rt.find("zen-bars").is_some());
+        assert!(rt.find("zen-wave").is_some());
     }
 
     #[test]

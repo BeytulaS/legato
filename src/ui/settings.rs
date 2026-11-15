@@ -23,8 +23,8 @@ pub fn view(s: &App) -> El {
             "Shadows under covers and panes, and the fade at the ends of a row that scrolls sideways.", x.shadows, |x| &mut x.shadows),
         switch(s, "set-motion", "Motion",
             "Lyrics that glide, rows that slide, buttons that sink when pressed. Off, nothing travels: a change lands at once, with a short fade at most.", x.motion, |x| &mut x.motion),
-        switch(s, "set-bars", "Bars in zen",
-            "Bars that follow the music, and a cover that swells with the bass. Off, zen is a still picture and nothing measures the sound.",
+        switch(s, "set-bars", "Wave in zen",
+            "A wave that follows the music, and a cover that swells with the bass. Off, zen is a still picture and nothing measures the sound.",
             x.bars, |x| &mut x.bars),
     ]);
     let playback = section(s, "PLAYBACK", None, "", [

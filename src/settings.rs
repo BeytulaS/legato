@@ -74,7 +74,7 @@ pub struct Settings {
     pub shadows: bool,
     /// Movement: lyrics gliding, rows sliding, buttons sinking, the bars beside a playing song.
     pub motion: bool,
-    /// The bars in zen that follow the sound, and the cover swelling with the bass.
+    /// The wave in zen that follow the sound, and the cover swelling with the bass.
     pub bars: bool,
     /// Carry on with what YouTube Music would play next when the queue runs out.
     pub autoplay: bool,
