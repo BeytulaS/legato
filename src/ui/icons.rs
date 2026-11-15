@@ -65,6 +65,8 @@ icons! {
     HELP = "groove-help": stroke!("M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z", "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01");
     // The app's mark: a record's groove, spiralling out from the label.
     GROOVE = "groove-mark": stroke!("M12 11a2 2 0 0 1 4 0a4 4 0 0 1-8 0a6 6 0 0 1 12 0a8 8 0 0 1-16 0");
+    DOWN = "groove-down": stroke!("M6 9l6 6 6-6");
+    LYRICS = "groove-lyrics": stroke!("M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z", "M19 10v2a7 7 0 0 1-14 0v-2", "M12 19v3");
     SIGN_OUT = "groove-sign-out": stroke!("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "M16 17l5-5-5-5", "M21 12H9");
     USER = "groove-user": stroke!("M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z");
 }

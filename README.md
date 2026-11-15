@@ -13,10 +13,13 @@ It is not made, supported or endorsed by Google.
 - A queue with shuffle and repeat. When the queue runs out, it carries on with what
   YouTube Music would play next.
 - Start a radio from the current song.
+- A now-playing view with lyrics that follow the song, from [LRCLIB](https://lrclib.net)
+  when it has timed ones and YouTube Music's own untimed words otherwise. LRCLIB is sent
+  the song's title, artist, album and length, and only when the view is open.
 - Your library, liked songs and likes, once you sign in.
 - Media keys and the desktop's bar, through MPRIS.
 
-It leaves out uploads, playlist editing, lyrics, video, downloads and the home feed.
+It leaves out uploads, playlist editing, video, downloads and the home feed.
 
 ## Install
 
@@ -53,6 +56,7 @@ Searching and playing work without signing in.
 | S | Shuffle what's queued |
 | R | Repeat: off, all, one |
 | Q | Show or hide the queue |
+| F | Now playing, with lyrics |
 | / or Ctrl+K | Search |
 | Backspace | Back |
 | Esc | Leave the search field |

@@ -4,6 +4,7 @@ mod api;
 mod app;
 mod art;
 mod fixtures;
+mod lyrics;
 mod model;
 mod mpris;
 mod player;
@@ -59,6 +60,8 @@ fn main() {
             ("sign-in", fixtures::sign_in),
             ("help", fixtures::help),
             ("sign-out", fixtures::sign_out),
+            ("now", fixtures::now),
+            ("now-queue", fixtures::now_queue),
             ("light", fixtures::light),
         ],
         setup: Some(setup),

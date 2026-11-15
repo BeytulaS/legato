@@ -3,6 +3,7 @@
 
 mod bar;
 mod icons;
+mod now;
 mod pages;
 mod parts;
 
@@ -34,7 +35,9 @@ fn ambient(s: &App) -> El {
     match thumb.and_then(|u| Some((s.art.pixels(u)?, s.art.brightness(u)))) {
         Some((pixels, brightness)) => {
             let dark = p.bg.luminance() < p.text.luminance();
-            let strength = if dark { crate::art::wash(brightness, 0.025, 0.5) } else { 0.25 };
+            // The now-playing view sits straight on the wash, so it takes a little more colour.
+            let target = if s.show_now { 0.04 } else { 0.025 };
+            let strength = if dark { crate::art::wash(brightness, target, 0.6) } else { 0.25 };
             wash.child(el().pin(Some(-200.0), Some(-200.0), Some(-200.0), Some(-200.0))
                     .pixels_fit(pixels, SurfaceFit::Fill).blur(90.0).opacity(strength))
                 // Light themes need more of their own ground back, or faint text sinks into the colour.
@@ -45,13 +48,17 @@ fn ambient(s: &App) -> El {
     }
 }
 
-pub fn view(s: &App, _: &mut Cx<App>) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let p = &s.pal;
-    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(GAP).pr(GAP).pt(GAP)
-        .child(sidebar(s))
-        .child(sheet(s).grow(1.0).min_w(0.0).child(pages::main(s)));
-    if s.show_queue {
-        body = body.child(queue(s));
+    let mut body = row().w_full().grow(1.0).min_h(0.0).gap(GAP).pr(GAP).pt(GAP);
+    if s.show_now {
+        // The view shows the queue as a tab of its own.
+        body = body.child(now::view(s, cx));
+    } else {
+        body = body.child(sidebar(s)).child(sheet(s).grow(1.0).min_w(0.0).child(pages::main(s)));
+        if s.show_queue {
+            body = body.child(queue(s));
+        }
     }
     let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(body);
     if let Some((message, _)) = &s.notice {
@@ -155,7 +162,7 @@ fn queue(s: &App) -> El {
         .child(body)
 }
 
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
     ("N  /  P", "Next or previous track"),
     ("←  /  →", "Seek 5 seconds"),
@@ -164,6 +171,7 @@ const KEYS: [(&str, &str); 13] = [
     ("S", "Shuffle what's queued"),
     ("R", "Repeat: off, all, one"),
     ("Q", "Show or hide the queue"),
+    ("F", "Now playing, with lyrics"),
     ("/  or  Ctrl+K", "Search"),
     ("Backspace", "Back"),
     ("Esc", "Leave the search field"),

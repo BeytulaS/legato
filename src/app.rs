@@ -1,6 +1,7 @@
 //! The app's state and everything that changes it: navigation, the queue, playback, and the
 //! replies that arrive from the API worker and from mpv.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::api::{Api, Reply, Request};
 use crate::art::Art;
+use crate::lyrics::Lyrics;
 use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track, seconds};
 use crate::mpris::{Control, Mpris};
 use crate::player::{Event, Player};
@@ -105,6 +107,14 @@ pub struct App {
     pub show_help: bool,
     /// The "Sign out?" question is open.
     pub confirm_sign_out: bool,
+    /// The now-playing view, with the cover large and the lyrics, is open over the pages.
+    pub show_now: bool,
+    /// Lyrics by track id, kept for the session so going back to a song doesn't fetch again.
+    pub lyrics: HashMap<String, Load<Option<Lyrics>>>,
+    /// The lyric line the view last centred.
+    pub lyric_line: Option<usize>,
+    /// The next move to a lyric line lands at once rather than gliding.
+    lyric_jump: bool,
     pub cookie: TextEdit,
     pub signing_in: bool,
     pub notice: Option<(String, Instant)>,
@@ -137,6 +147,10 @@ impl App {
             show_queue: false,
             show_help: false,
             confirm_sign_out: false,
+            show_now: false,
+            lyrics: HashMap::new(),
+            lyric_line: None,
+            lyric_jump: false,
             cookie: TextEdit::new("").secure(),
             signing_in: false,
             notice: None,
@@ -179,6 +193,7 @@ impl App {
     // Navigation.
 
     pub fn go(&mut self, route: Route) {
+        self.show_now = false;
         if route == self.route {
             return;
         }
@@ -189,6 +204,10 @@ impl App {
     }
 
     pub fn go_back(&mut self) {
+        if self.show_now {
+            self.show_now = false;
+            return;
+        }
         if let Some(route) = self.back.pop() {
             self.route = route;
             self.load_route();
@@ -286,6 +305,11 @@ impl App {
         self.duration = seconds(&track.duration);
         self.scrub = None;
         self.want_art([&track.thumb]);
+        self.lyric_line = None;
+        self.lyric_jump = true;
+        if self.show_now {
+            self.want_now();
+        }
         // Like YouTube Music, keep going after the last queued track with what it would play next.
         if self.queue.current.is_some_and(|i| i + 1 >= self.queue.tracks.len()) {
             self.request(Request::Radio(track.id.clone()));
@@ -295,6 +319,33 @@ impl App {
             services.mpris.track(Some(&track), self.duration);
             services.mpris.playback(self.playback, 0.0);
         }
+    }
+
+    // The now-playing view.
+
+    pub fn toggle_now(&mut self) {
+        self.show_now = !self.show_now && self.queue.current().is_some();
+        self.lyric_line = None;
+        self.lyric_jump = true;
+        if self.show_now {
+            self.want_now();
+        }
+    }
+
+    /// What the view needs for the current track: its lyrics and its cover at full size.
+    fn want_now(&mut self) {
+        let Some(track) = self.queue.current().cloned() else { return };
+        let large = track.thumb.as_deref().map(crate::api::large);
+        self.want_art([&large]);
+        if !self.lyrics.contains_key(&track.id) {
+            self.lyrics.insert(track.id.clone(), Load::Loading);
+            let duration = if self.duration > 0.0 { self.duration } else { seconds(&track.duration) };
+            self.request(Request::Lyrics(track, duration));
+        }
+    }
+
+    pub fn current_lyrics(&self) -> Option<&Load<Option<Lyrics>>> {
+        self.lyrics.get(&self.queue.current()?.id)
     }
 
     pub fn toggle_pause(&mut self) {
@@ -475,6 +526,12 @@ impl App {
                     self.collection = Load::Idle;
                 }
             }
+            Reply::Lyrics(id, found) => {
+                self.lyrics.insert(id, match found {
+                    Ok(lyrics) => Load::Ready(lyrics),
+                    Err(e) => Load::Failed(e),
+                });
+            }
             Reply::Art(url, bytes, brightness) => self.art.land(&url, bytes, brightness),
         }
     }
@@ -568,6 +625,28 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
         s.pal = palette;
         changed = true;
     }
+    // Keep the line being sung in the middle of the lyrics as the song plays.
+    if s.show_now {
+        let line = match s.current_lyrics() {
+            Some(Load::Ready(Some(lyrics))) => lyrics.line_at(s.position),
+            _ => None,
+        };
+        if line != s.lyric_line {
+            // The words glide to the next line and fade as they go, slowly enough to follow;
+            // opening the view or changing songs lands on the line at once.
+            // A window lands at once any change no input caused, and the playback clock is no
+            // input, so the glide has to be asked for: `animated`, not `motion`, which only
+            // picks the spring of a change that would animate anyway.
+            if std::mem::take(&mut s.lyric_jump) {
+                tx.instant();
+            } else {
+                tx.animated();
+                tx.color_motion(rune::Spring::new(0.6, 0.0));
+            }
+            s.lyric_line = line;
+            changed = true;
+        }
+    }
     if s.search_due.is_some_and(|due| due <= Instant::now()) {
         s.run_search();
         changed = true;
@@ -586,6 +665,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
 /// Keys no field took. Letters only act while nothing is being typed.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
+        s.show_now = false;
         s.query.focused = true;
         return true;
     }
@@ -598,6 +678,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.confirm_sign_out = false;
         } else if s.show_help {
             s.show_help = false;
+        } else if s.show_now && tx.focused().is_none() {
+            s.show_now = false;
         } else {
             tx.blur();
         }
@@ -613,7 +695,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Text(t) => match t.as_str() {
             " " => s.toggle_pause(),
-            "/" => s.query.focused = true,
+            "/" => {
+                s.show_now = false;
+                s.query.focused = true;
+            }
+            "f" => s.toggle_now(),
             "n" => s.next(),
             "p" => s.previous(),
             "l" => s.toggle_like(),

@@ -16,6 +16,7 @@ use ytmapi_rs::common::{AlbumID, ArtistChannelID, LikeStatus, PlaylistID, Thumbn
 use ytmapi_rs::parse::{ParsedSongArtist, PlaylistItem, SearchResultPlaylist};
 use ytmapi_rs::query::GetPlaylistTracksQuery;
 
+use crate::lyrics::{self as words, Lyrics};
 use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track};
 
 #[derive(Debug)]
@@ -31,6 +32,8 @@ pub enum Request {
     Radio(String),
     Rate(String, bool),
     Art(String),
+    /// The words to a track, which plays for this many seconds (0 when unknown).
+    Lyrics(Track, f64),
 }
 
 type Res<T> = Result<T, String>;
@@ -46,6 +49,8 @@ pub enum Reply {
     Radio(String, Res<Vec<Track>>),
     Rated(String, bool, Res<()>),
     Art(String, Option<Vec<u8>>, Option<f32>),
+    /// None when no one has the words to it.
+    Lyrics(String, Res<Option<Lyrics>>),
 }
 
 pub struct Api {
@@ -202,6 +207,18 @@ impl Worker {
                 };
                 Reply::Rated(id, liked, done)
             }
+            Request::Lyrics(track, duration) => {
+                let query = words::Query { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), duration };
+                // LRCLIB first, since it has the timings; YouTube Music's own words are untimed.
+                let found = match words::lrclib(&self.http, &query).await {
+                    Ok(Some(lyrics)) => Ok(Some(lyrics)),
+                    missed => match with_client!(&client, |yt| youtube_lyrics(yt, &track.id).await) {
+                        Ok(Some(lyrics)) => Ok(Some(lyrics)),
+                        _ => missed,
+                    },
+                };
+                Reply::Lyrics(track.id, found)
+            }
             Request::Art(url) => {
                 let bytes = self.fetch(&url).await;
                 let brightness = bytes.as_deref().and_then(crate::art::brightness);
@@ -225,6 +242,18 @@ async fn anonymous() -> ytmapi_rs::Result<YtMusic<NoAuthToken>> {
     headers.insert(reqwest::header::COOKIE, reqwest::header::HeaderValue::from_static("SOCS=CAI"));
     let http = reqwest::Client::builder().default_headers(headers).http2_max_header_list_size(64 * 1024).build()?;
     ytmapi_rs::YtMusicBuilder::new_with_client(ytmapi_rs::Client::new_from_reqwest_client(http)).build().await
+}
+
+/// YouTube Music's untimed lyrics, or None when it has none for this track.
+async fn youtube_lyrics<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Option<Lyrics>> {
+    let Ok(lyrics_id) = yt.get_lyrics_id(VideoID::from_raw(id)).await else { return Ok(None) };
+    let lyrics = yt.get_lyrics(lyrics_id).await.map_err(text)?;
+    Ok((!lyrics.lyrics.trim().is_empty()).then(|| Lyrics::plain(&lyrics.lyrics, "YouTube Music")))
+}
+
+/// The same artwork at a size that draws sharp across a large cover.
+pub fn large(url: &str) -> String {
+    resized(url, 720)
 }
 
 fn text(e: ytmapi_rs::Error) -> String {

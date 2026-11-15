@@ -29,10 +29,15 @@ fn now_playing(s: &App) -> El {
         cover = cover.child(el().absolute(-14.0, -14.0).size(84.0, 84.0).pixels_fit(pixels, SurfaceFit::Fill).blur(18.0).opacity(0.45));
     }
     cover = cover.child(art(s, &track.thumb, 56.0, p.r(8.0)).absolute(0.0, 0.0));
-    side.child(cover)
+    // The cover and title open the now-playing view.
+    let opener = row().key("open-now").role("button").label("Now playing and lyrics").grow(1.0).min_w(0.0).gap(12.0).center_y()
+        .cursor(Cursor::Pointer)
+        .child(cover)
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(text(track.title.clone()).key("now-title").font(STRONG).color(p.text).truncate())
             .child(text(track.artist.clone()).key("now-artist").font(SMALL).color(p.dim).truncate()))
+        .on_press(|s: &mut App| s.toggle_now());
+    side.child(opener)
         .child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink)
             .on_press(|s: &mut App| s.toggle_like()))
 }
@@ -83,6 +88,8 @@ fn transport(s: &App) -> El {
 fn extras(s: &App) -> El {
     let p = &s.pal;
     row().key("extras").w_frac(0.28).min_w(200.0).gap(4.0).center_y().justify_end()
+        .child(icon_button(s, "lyrics-button", "Now playing and lyrics", &icons::LYRICS, 16.0, if s.show_now { p.accent } else { p.dim })
+            .on_press(|s: &mut App| s.toggle_now()))
         .child(icon_button(s, "radio", "Start radio from this song", &icons::RADIO, 16.0, p.dim)
             .on_press(|s: &mut App| s.start_radio()))
         .child(icon_button(s, "queue-button", "Queue", &icons::QUEUE, 16.0, if s.show_queue { p.accent } else { p.dim })

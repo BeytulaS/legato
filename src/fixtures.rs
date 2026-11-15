@@ -180,6 +180,44 @@ pub fn help(s: &mut App) {
     s.show_help = true;
 }
 
+/// Made-up words, timed every few seconds from the song's start.
+const WORDS: [&str; 16] = [
+    "Streetlights hum a slower tune",
+    "Out past the harbour wall",
+    "",
+    "We count the boats that never came",
+    "And name them one and all",
+    "Slow orbit, slow orbit",
+    "Round a light we cannot see",
+    "Slow orbit, slow orbit",
+    "Pulling you back to me",
+    "",
+    "The kettle sings, the radio's low",
+    "The kitchen window fogs",
+    "You trace a planet on the glass",
+    "And wipe it with your cuff",
+    "Slow orbit, slow orbit",
+    "Round a light we cannot see",
+];
+
+pub fn now(s: &mut App) {
+    base(s);
+    playing(s);
+    s.show_now = true;
+    // Early enough that the line being sung is on screen without scrolling.
+    s.position = 42.0;
+    let lines = WORDS.iter().enumerate().map(|(i, w)| crate::lyrics::Line { at: 12.0 + i as f64 * 7.5, text: w.to_string() }).collect();
+    let lyrics = crate::lyrics::Lyrics { lines, synced: true, source: "LRCLIB" };
+    s.lyric_line = lyrics.line_at(s.position);
+    let id = s.queue.current().unwrap().id.clone();
+    s.lyrics.insert(id, Load::Ready(Some(lyrics)));
+}
+
+pub fn now_queue(s: &mut App) {
+    now(s);
+    s.show_queue = true;
+}
+
 pub fn sign_out(s: &mut App) {
     library(s);
     s.confirm_sign_out = true;
