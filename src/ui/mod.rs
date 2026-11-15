@@ -5,6 +5,7 @@ mod bar;
 mod home;
 mod icons;
 mod now;
+mod zen;
 mod pages;
 mod parts;
 
@@ -37,7 +38,7 @@ fn ambient(s: &App) -> El {
         Some((pixels, brightness)) => {
             let dark = p.bg.luminance() < p.text.luminance();
             // The now-playing view sits straight on the wash, so it takes a little more colour.
-            let target = if s.show_now { 0.04 } else { 0.025 };
+            let target = if s.show_now || s.zen { 0.04 } else { 0.025 };
             let strength = if dark { crate::art::wash(brightness, target, 0.6) } else { 0.25 };
             wash.child(el().pin(Some(-200.0), Some(-200.0), Some(-200.0), Some(-200.0))
                     .pixels_fit(pixels, SurfaceFit::Fill).blur(90.0).opacity(strength))
@@ -52,6 +53,13 @@ fn ambient(s: &App) -> El {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let p = &s.pal;
     cx.help_look(parts::tooltip(p));
+    if s.zen {
+        let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(zen::view(s, cx));
+        if s.show_help {
+            root = root.child(help(s));
+        }
+        return root;
+    }
     let mut body = row().w_full().grow(1.0).min_h(0.0).gap(GAP).pr(GAP).pt(GAP);
     if s.show_now {
         // The view shows the queue as a tab of its own.
@@ -169,7 +177,7 @@ fn queue(s: &App) -> El {
         .child(body)
 }
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("Space", "Play or pause"),
     ("N  /  P", "Next or previous track"),
     ("←  /  →", "Seek 5 seconds"),
@@ -180,6 +188,7 @@ const KEYS: [(&str, &str); 15] = [
     ("R", "Repeat: off, all, one"),
     ("Q", "Show or hide the queue"),
     ("F", "Now playing, with lyrics"),
+    ("Z", "Zen: the cover and bars that move with the sound"),
     ("/  or  Ctrl+K", "Search"),
     ("Backspace", "Back"),
     ("Esc", "Leave the search field"),
@@ -288,6 +297,7 @@ mod tests {
         let mut app = App::new();
         scene(&mut app);
         let mut rt = Runtime::new(app, view, (1180.0, 1400.0), Env { system_dark: true, scale: 1.0 });
+        rt.on_key = Some(crate::app::on_key);
         rt.frame(0.0);
         rt
     }
@@ -455,6 +465,40 @@ mod tests {
         let help = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help);
         assert_eq!(help("repeat").as_deref().map(|h| h.starts_with("Repeat: ")), Some(true));
         assert!(help("like").is_some() && help("next").is_some() && help("play").is_some());
+    }
+
+    fn press(rt: &mut Runtime<App>, key: rune::Key) {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn zen_shows_only_the_song_and_bars_that_follow_the_sound() {
+        let mut rt = runtime(fixtures::album);
+        press(&mut rt, rune::Key::Text("z".into()));
+        assert!(rt.state.zen);
+        for gone in ["play", "seek", "nav-home", "tracks-rows"] {
+            assert!(rt.find(gone).is_none(), "{gone} shows in zen");
+        }
+        assert!(rt.find("zen-cover").is_some() && rt.find("zen-title").is_some());
+        let height = |rt: &Runtime<App>| rt.presented("zen-bars").map(|_| ());
+        assert!(height(&rt).is_some());
+        // The middle bars stand with the bass and the outer ones with the treble.
+        rt.state.meter.shown = [1.0, 1.0, 0.5, 0.5, 0.2, 0.2, 0.0, 0.0];
+        rt.frame(1.0 / 60.0);
+        let bars: Vec<f32> = rt.elements().into_iter().filter(|e| e.path.contains("zen-bars")).map(|e| e.rect[3]).collect();
+        assert!(bars.len() >= 40, "{}", bars.len());
+        let middle = bars.iter().cloned().fold(0.0, f32::max);
+        assert!(middle > 60.0 && bars.iter().cloned().fold(f32::MAX, f32::min) < 10.0, "{bars:?}");
+        press(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.zen && rt.find("play").is_some());
+    }
+
+    #[test]
+    fn zen_needs_something_playing() {
+        let mut rt = runtime(fixtures::empty);
+        press(&mut rt, rune::Key::Text("z".into()));
+        assert!(!rt.state.zen);
     }
 
     #[test]

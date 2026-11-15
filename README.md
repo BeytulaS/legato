@@ -19,6 +19,9 @@ It is not made, supported or endorsed by Google.
 - A now-playing view with lyrics that follow the song, from [LRCLIB](https://lrclib.net)
   when it has timed ones and YouTube Music's own untimed words otherwise. LRCLIB is sent
   the song's title, artist, album and length, and only when the view is open.
+- Zen: only the cover, the title and artist, and slim bars that move with the music. The
+  bars are mpv's own measure of the sound, in eight bands from bass to treble, taken only
+  while zen is open.
 - Your library, liked songs and likes, once you sign in.
 - Add any song to one of your playlists, or to a new one, from its row or the bar. On your
   own playlists, take songs out and drag them into a new order by the handle at the left.
@@ -63,9 +66,10 @@ Searching and playing work without signing in.
 | R | Repeat: off, all, one |
 | Q | Show or hide the queue |
 | F | Now playing, with lyrics |
+| Z | Zen |
 | / or Ctrl+K | Search |
 | Backspace | Back |
-| Esc | Leave the search field |
+| Esc | Leave zen, the now-playing view or the search field |
 | ? | List these keys |
 | Ctrl+Q | Quit |
 

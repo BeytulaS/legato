@@ -12,7 +12,7 @@ use crate::model::Track;
 
 const LYRIC: TextStyle = TextStyle::new(30.0, 700.0).lh(40.0).tracking(-0.5);
 const UNTIMED: TextStyle = TextStyle::new(19.0, 500.0).lh(30.0);
-const TITLE: TextStyle = TextStyle::new(28.0, 800.0).lh(34.0).tracking(-0.6);
+pub(super) const TITLE: TextStyle = TextStyle::new(28.0, 800.0).lh(34.0).tracking(-0.6);
 
 /// The gap between lyric lines.
 const GAP: f32 = 6.0;
@@ -71,7 +71,8 @@ fn side(s: &App, cx: &Cx<App>, track: &Track) -> El {
     let mut head = row().w_full().h(44.0).gap(4.0).center_y().px(4.0)
         .child(tab("tab-lyrics", "Lyrics", !s.show_queue, false))
         .child(tab("tab-queue", "Up next", s.show_queue, true))
-        .child(spacer());
+        .child(spacer())
+        .child(icon_button(s, "zen-button", "Zen", &icons::ZEN, 16.0, p.dim).help_keys(["Z"]).on_press(|s: &mut App| s.set_zen(true)));
     let body = if s.show_queue {
         track_list(s, Source::Queue, "now-queue".into(), None)
     } else {

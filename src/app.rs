@@ -144,6 +144,10 @@ pub struct App {
     pub dragging: Option<Lift>,
     /// The now-playing view, with the cover large and the lyrics, is open over the pages.
     pub show_now: bool,
+    /// Zen: only the cover, the title and artist, and bars moving with the sound, over the
+    /// whole window.
+    pub zen: bool,
+    pub meter: crate::meter::Meter,
     /// Lyrics by track id, kept for the session so going back to a song doesn't fetch again.
     pub lyrics: HashMap<String, Load<Option<Lyrics>>>,
     /// The lyric line the view last centred.
@@ -191,6 +195,8 @@ impl App {
             new_playlist: TextEdit::new(""),
             dragging: None,
             show_now: false,
+            zen: false,
+            meter: Default::default(),
             lyrics: HashMap::new(),
             lyric_line: None,
             lyric_jump: false,
@@ -521,7 +527,7 @@ impl App {
         self.want_art([&track.thumb]);
         self.lyric_line = None;
         self.lyric_jump = true;
-        if self.show_now {
+        if self.show_now || self.zen {
             self.want_now();
         }
         // Like YouTube Music, keep going after the last queued track with what it would play next.
@@ -543,6 +549,23 @@ impl App {
         self.lyric_jump = true;
         if self.show_now {
             self.want_now();
+        }
+    }
+
+    /// Opens or closes zen. It opens only with something to show, and asks the player for the
+    /// sound's levels only while it is open.
+    pub fn set_zen(&mut self, on: bool) {
+        let on = on && self.queue.current().is_some();
+        if on == self.zen {
+            return;
+        }
+        self.zen = on;
+        self.meter.reset();
+        if on {
+            self.want_now();
+        }
+        if let Some(services) = &self.services {
+            services.player.visualise(on);
         }
     }
 
@@ -853,6 +876,10 @@ impl App {
                 self.playback = Playback::Stopped;
                 self.position = 0.0;
             }
+            Event::Levels(levels) => {
+                self.meter.hear(levels, Instant::now());
+                return;
+            }
             Event::Failed(why) => {
                 self.playback = Playback::Stopped;
                 self.notify(why);
@@ -929,6 +956,15 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    if s.zen {
+        let quiet = s.playback != Playback::Playing;
+        if s.meter.step(Instant::now(), quiet) {
+            // The bars follow the sound exactly; the meter does its own easing.
+            tx.instant();
+            tx.wake_after(Duration::from_millis(16));
+            changed = true;
+        }
+    }
     if s.search_due.is_some_and(|due| due <= Instant::now()) {
         s.run_search();
         changed = true;
@@ -947,6 +983,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
 /// Keys no field took. Letters only act while nothing is being typed.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
+        s.set_zen(false);
         s.show_now = false;
         s.query.focused = true;
         return true;
@@ -962,6 +999,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.adding = None;
         } else if s.show_help {
             s.show_help = false;
+        } else if s.zen {
+            s.set_zen(false);
         } else if s.show_now && tx.focused().is_none() {
             s.show_now = false;
         } else {
@@ -980,10 +1019,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) => match t.as_str() {
             " " => s.toggle_pause(),
             "/" => {
+                s.set_zen(false);
                 s.show_now = false;
                 s.query.focused = true;
             }
+            "f" if s.zen => {
+                s.set_zen(false);
+                s.show_now = false;
+                s.toggle_now();
+            }
             "f" => s.toggle_now(),
+            "z" => s.set_zen(!s.zen),
             "n" => s.next(),
             "p" => s.previous(),
             "l" => s.toggle_like(),

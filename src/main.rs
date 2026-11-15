@@ -7,6 +7,7 @@ mod edit;
 mod fixtures;
 mod home;
 mod lyrics;
+mod meter;
 mod model;
 mod mpris;
 mod player;
@@ -67,6 +68,7 @@ fn main() {
             ("sign-out", fixtures::sign_out),
             ("now", fixtures::now),
             ("now-queue", fixtures::now_queue),
+            ("zen", fixtures::zen),
             ("light", fixtures::light),
         ],
         setup: Some(setup),

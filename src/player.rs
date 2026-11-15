@@ -22,7 +22,35 @@ pub enum Event {
     Ended,
     /// mpv or yt-dlp could not play it, or mpv itself is missing or died.
     Failed(String),
+    /// How loud each of the [`BANDS`] is right now, in dB, lowest first. Sent only while
+    /// [`Player::visualise`] is on.
+    Levels([f32; BANDS]),
 }
+
+/// The centres of the octave bands the visualiser shows, in Hz.
+const CENTRES: [u32; 8] = [60, 120, 250, 500, 1000, 2000, 4000, 8000];
+pub const BANDS: usize = CENTRES.len();
+
+/// An audio filter that leaves the sound as it is and measures each band's loudness on the way.
+/// It costs mpv several times the work of playing alone, so it runs only while it is shown.
+/// Each band is filtered from a copy of the sound and merged back as a channel of its own, so one
+/// `astats` measures them all and reports through mpv's `af-metadata`; a last `pan` keeps only
+/// the original two channels for the speakers.
+fn meter() -> String {
+    let n = BANDS;
+    let mut g = format!("aformat=channel_layouts=stereo,asplit={}[m]", n + 1);
+    (0..n).for_each(|i| g += &format!("[i{i}]"));
+    for (i, f) in CENTRES.iter().enumerate() {
+        g += &format!(";[i{i}]bandpass=f={f}:width_type=o:w=1,pan=mono|c0=0.5*c0+0.5*c1[o{i}]");
+    }
+    g += ";[m]";
+    (0..n).for_each(|i| g += &format!("[o{i}]"));
+    g += &format!("amerge=inputs={},astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=RMS_level,pan=stereo|c0=c0|c1=c1", n + 1);
+    format!("@meter:lavfi=[{g}]")
+}
+
+/// The id the band levels are observed under, so they can be unobserved.
+const LEVELS: u64 = 9;
 
 pub struct Player {
     child: Option<Child>,
@@ -116,6 +144,18 @@ impl Player {
         self.command(json!(["set_property", "volume", volume]));
     }
 
+    /// Starts or stops measuring the sound and sending [`Event::Levels`]. mpv takes the filter in
+    /// and out without losing its place in the song.
+    pub fn visualise(&self, on: bool) {
+        if on {
+            self.command(json!(["af", "add", meter()]));
+            self.command(json!(["observe_property", LEVELS, "af-metadata/meter"]));
+        } else {
+            self.command(json!(["unobserve_property", LEVELS]));
+            self.command(json!(["af", "remove", "@meter"]));
+        }
+    }
+
     pub fn stop(&self) {
         self.command(json!(["stop"]));
     }
@@ -189,6 +229,15 @@ pub fn parse(message: &Value) -> Option<Event> {
                 "time-pos" => Some(Event::Time(data.as_f64()?)),
                 "duration" => Some(Event::Duration(data.as_f64()?)),
                 "pause" => Some(Event::Paused(data.as_bool()?)),
+                "af-metadata/meter" => {
+                    // The two speaker channels come first; the bands are the channels after them.
+                    let level = |i: usize| data.get(format!("lavfi.astats.{}.RMS_level", i + 3))?.as_str()?.parse::<f32>().ok();
+                    let mut levels = [0.0; BANDS];
+                    for (i, l) in levels.iter_mut().enumerate() {
+                        *l = level(i).filter(|l| l.is_finite()).unwrap_or(-120.0);
+                    }
+                    Some(Event::Levels(levels))
+                }
                 _ => None,
             }
         }
@@ -220,6 +269,9 @@ mod tests {
         assert_eq!(parse(r#"{"event":"end-file","reason":"stop"}"#), None);
         assert!(matches!(parse(r#"{"event":"end-file","reason":"error","file_error":"loading failed"}"#), Some(Event::Failed(_))));
         assert_eq!(parse(r#"{"request_id":0,"error":"success"}"#), None);
+        let meter = r#"{"event":"property-change","id":9,"name":"af-metadata/meter","data":{"lavfi.astats.1.RMS_level":"-9","lavfi.astats.3.RMS_level":"-20.5","lavfi.astats.10.RMS_level":"-inf"}}"#;
+        let Some(Event::Levels(l)) = parse(meter) else { panic!() };
+        assert_eq!((l[0], l[1], l[7]), (-20.5, -120.0, -120.0));
     }
 
     /// Plays a real track through mpv and yt-dlp, with no sound: `cargo test -- --ignored live`.
@@ -248,5 +300,37 @@ mod tests {
         wait(&|e| matches!(e, Event::Time(t) if *t >= 120.0));
         player.set_paused(true);
         wait(&|e| *e == Event::Paused(true));
+    }
+}
+
+
+#[cfg(test)]
+mod live_meter {
+    use super::*;
+
+    /// The meter measures a real song while shown, and stops when hidden, without stopping it.
+    #[test]
+    #[ignore = "needs the network, mpv and yt-dlp"]
+    fn live_levels_come_while_visualising_and_stop_after() {
+        let player = Player::spawn_with(50.0, &["--ao=null"], || {});
+        player.play("FgILRynkeNg");
+        let next = |want: &dyn Fn(&Event) -> bool, secs: u64| {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while let Ok(e) = player.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                assert!(!matches!(e, Event::Failed(_)), "{e:?}");
+                if want(&e) {
+                    return Some(e);
+                }
+            }
+            None
+        };
+        next(&|e| matches!(e, Event::Time(t) if *t > 1.0), 40).expect("it plays");
+        player.visualise(true);
+        let Some(Event::Levels(l)) = next(&|e| matches!(e, Event::Levels(l) if l[0] > -60.0), 5) else { panic!("no levels") };
+        println!("{l:?}");
+        player.visualise(false);
+        let _ = next(&|_| false, 1);
+        assert!(next(&|e| matches!(e, Event::Levels(_)), 2).is_none(), "levels after hiding");
+        next(&|e| matches!(e, Event::Time(_)), 3).expect("still playing");
     }
 }

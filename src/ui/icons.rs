@@ -25,6 +25,7 @@ macro_rules! icons {
 }
 
 icons! {
+    ZEN = "legato-zen": stroke!("M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3");
     CLOCK = "legato-clock": stroke!("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M12 7v5l3 2");
     PLAY = "legato-play": solid!("M7 4.5v15l12-7.5z");
     PAUSE = "legato-pause": solid!("M7 5h2.5v14H7z", "M14.5 5H17v14h-2.5z");
