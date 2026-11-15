@@ -1,12 +1,12 @@
 [package]
-name = "groove"
+name = "legato"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Groove: a native YouTube Music player that follows the Omarchy theme"
+description = "Legato: a native YouTube Music player that follows the Omarchy theme"
 
 [[bin]]
-name = "groove"
+name = "legato"
 path = "src/main.rs"
 
 [dependencies]

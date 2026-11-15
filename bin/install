@@ -1,16 +1,19 @@
 #!/bin/bash
-# Builds Groove and installs it for this user, so it shows up in the app launcher.
+# Builds Legato and installs it for this user, so it shows up in the app launcher.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 for tool in mpv yt-dlp; do
-  command -v "$tool" >/dev/null || { echo "Groove needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Legato needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
 done
 
 cargo build --release
-install -Dm755 target/release/groove "$HOME/.local/bin/groove"
-install -Dm644 pkg/groove.desktop "$HOME/.local/share/applications/groove.desktop"
-install -Dm644 pkg/groove.svg "$HOME/.local/share/icons/hicolor/scalable/apps/groove.svg"
-# Groove was installed as ytm before it had a name; take the old copy out of the launcher.
-rm -f "$HOME/.local/bin/ytm" "$HOME/.local/share/applications/ytm.desktop" "$HOME/.local/share/icons/hicolor/scalable/apps/ytm.svg"
-echo "Installed Groove to ~/.local/bin. Open it from the launcher or run: groove"
+install -Dm755 target/release/legato "$HOME/.local/bin/legato"
+install -Dm644 pkg/legato.desktop "$HOME/.local/share/applications/legato.desktop"
+install -Dm644 pkg/legato.svg "$HOME/.local/share/icons/hicolor/scalable/apps/legato.svg"
+# Legato was installed as ytm and then groove before it had this name; take old copies out of
+# the launcher.
+for old in ytm groove; do
+  rm -f "$HOME/.local/bin/$old" "$HOME/.local/share/applications/$old.desktop" "$HOME/.local/share/icons/hicolor/scalable/apps/$old.svg"
+done
+echo "Installed Legato to ~/.local/bin. Open it from the launcher or run: legato"

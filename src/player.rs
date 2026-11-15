@@ -39,7 +39,7 @@ impl Player {
     /// `extra` goes to mpv as it is; the tests use it to play without a sound device.
     pub fn spawn_with(volume: f64, extra: &[&str], wake: impl Fn() + Send + Clone + 'static) -> Player {
         let runtime = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
-        let socket = runtime.join(format!("groove-{}.sock", std::process::id()));
+        let socket = runtime.join(format!("legato-{}.sock", std::process::id()));
         remove_stale_sockets(&runtime);
         let (commands, command_rx) = channel::<Value>();
         let (event_tx, events) = channel();
@@ -47,7 +47,7 @@ impl Player {
         let mut command = Command::new("mpv");
         command
             .args(["--no-config", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no"])
-            .args(["--ytdl=yes", "--ytdl-format=bestaudio/best", "--cache=yes", "--audio-client-name=groove"])
+            .args(["--ytdl=yes", "--ytdl-format=bestaudio/best", "--cache=yes", "--audio-client-name=legato"])
             .args(extra)
             .arg(format!("--volume={volume}"))
             .arg(format!("--input-ipc-server={}", socket.display()))
@@ -136,7 +136,7 @@ fn remove_stale_sockets(runtime: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(runtime) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix("groove-")?.strip_suffix(".sock"));
+        let pid = name.to_str().and_then(|n| n.strip_prefix("legato-")?.strip_suffix(".sock"));
         if pid.is_some_and(|pid| !std::path::Path::new("/proc").join(pid).exists()) {
             let _ = std::fs::remove_file(entry.path());
         }

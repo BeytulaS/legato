@@ -237,13 +237,13 @@ fn sign_in(s: &App) -> El {
     let label = if s.signing_in { "Signing in…" } else { "Sign in" };
     let card = col().key("sign-in-card").w_full().max_w(560.0).gap(20.0)
         .child(text("Sign in to YouTube Music").font(H1).color(p.text))
-        .child(text("YouTube Music has no sign-in for other apps, so Groove borrows your browser's session. Searching and playing work without it; your library, liked songs and likes need it.")
+        .child(text("YouTube Music has no sign-in for other apps, so Legato borrows your browser's session. Searching and playing work without it; your library, liked songs and likes need it.")
             .font(BODY).color(p.dim).wrap())
         .child(steps)
         .child(row().h(44.0).px(14.0).center_y().radius(p.r(10.0)).fill(p.text.alpha(0.06)).border_gradient(1.0, p.text.alpha(0.14), p.text.alpha(0.05)).child(field))
         .child(row().gap(14.0).center_y()
             .child(button(s, "sign-in-button", label, None, true).on_press(|s: &mut App| s.sign_in()))
-            .child(text("The cookie is saved only on this computer, in ~/.config/groove, readable only by you.")
+            .child(text("The cookie is saved only on this computer, in ~/.config/legato, readable only by you.")
                 .font(SMALL).color(p.faint).wrap().grow(1.0).min_w(0.0)));
     col().key("sign-in").w_full().grow(1.0).min_h(0.0).px(30.0).pt(TOP + 20.0).cursor(Cursor::Default).child(card)
 }

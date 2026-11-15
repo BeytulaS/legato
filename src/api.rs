@@ -813,7 +813,7 @@ mod tests {
     #[test]
     #[ignore = "needs the network and a saved sign-in"]
     fn live_playlist_edits() {
-        const NAME: &str = "Groove test (safe to delete)";
+        const NAME: &str = "Legato test (safe to delete)";
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let cookie = std::fs::read_to_string(cookie_path().unwrap()).expect("no saved sign-in");

@@ -1338,24 +1338,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "groove"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "futures",
- "image",
- "libc",
- "mpris-server",
- "reqwest",
- "rune",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "ytmapi-rs",
-]
-
-[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1909,6 +1891,24 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "legato"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "futures",
+ "image",
+ "libc",
+ "mpris-server",
+ "reqwest",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "ytmapi-rs",
+]
 
 [[package]]
 name = "libc"

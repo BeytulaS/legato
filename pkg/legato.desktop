@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Groove
+Name=Legato
 GenericName=Music Player
 Comment=Play YouTube Music
-Exec=groove
-Icon=groove
+Exec=legato
+Icon=legato
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-StartupWMClass=groove
+StartupWMClass=legato

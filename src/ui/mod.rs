@@ -137,11 +137,11 @@ fn sidebar(s: &App) -> El {
     };
 
     let mark = col().size(26.0, 26.0).radius(p.r(7.0)).center().fill(p.accent)
-        .child(icon(&icons::GROOVE, 17.0).color(p.on_accent));
+        .child(icon(&icons::LEGATO, 17.0).color(p.on_accent));
     let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0).gap(16.0)
         .child(row().h(40.0).px(8.0).gap(10.0).center_y()
             .child(mark)
-            .child(text("Groove").font(H2).color(p.text)))
+            .child(text("Legato").font(H2).color(p.text)))
         .child(nav);
     if s.signed_in {
         side = side
@@ -207,7 +207,7 @@ fn confirm_sign_out(s: &App) -> El {
     let p = &s.pal;
     let card = card(s, "sign-out-card").w(420.0)
         .child(text("Sign out?").font(H2).color(p.text))
-        .child(text("Groove forgets the cookie it signed in with. To sign in again you'll copy a new one from your browser.")
+        .child(text("Legato forgets the cookie it signed in with. To sign in again you'll copy a new one from your browser.")
             .font(BODY).color(p.dim).wrap())
         .child(row().gap(10.0).justify_end().w_full()
             .child(parts::button(s, "sign-out-cancel", "Cancel", None, false)

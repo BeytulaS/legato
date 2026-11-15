@@ -83,7 +83,7 @@ struct Record {
 
 const LRCLIB: &str = "https://lrclib.net/api";
 /// LRCLIB asks clients to name themselves.
-const AGENT: &str = concat!("Groove/", env!("CARGO_PKG_VERSION"));
+const AGENT: &str = concat!("Legato/", env!("CARGO_PKG_VERSION"));
 
 /// The song's lyrics from LRCLIB, timed when it has them. It is sent the song's title, artist,
 /// album and length, nothing else.

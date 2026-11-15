@@ -1,4 +1,4 @@
-# Groove
+# Legato
 
 A small native YouTube Music client for everyday listening. It follows the Omarchy theme
 live, is drawn on the GPU with [Rune](https://github.com/anomalyco/rune), and plays through
@@ -34,17 +34,17 @@ It needs `mpv`, `yt-dlp` and a Rust toolchain.
 bin/install
 ```
 
-This builds a release binary and installs `groove`, its launcher entry and its icon under
-`~/.local`. `groove some words` opens on a search for those words.
+This builds a release binary and installs `legato`, its launcher entry and its icon under
+`~/.local`. `legato some words` opens on a search for those words.
 
 ## Signing in
 
-YouTube Music has no sign-in for other apps, so Groove uses your browser's session. Choose
+YouTube Music has no sign-in for other apps, so Legato uses your browser's session. Choose
 **Sign in** in the sidebar and follow the steps there: you copy the `Cookie` request header
 from music.youtube.com in a private window and paste it in, then close that window without
 signing out. Copy it from a private window because a normal browser keeps refreshing Google's
-session cookies, and each refresh retires the copy Groove holds. When that happens, Groove says the
-sign-in has expired. The cookie is stored in `~/.config/groove/cookie`, readable only by
+session cookies, and each refresh retires the copy Legato holds. When that happens, Legato says the
+sign-in has expired. The cookie is stored in `~/.config/legato/cookie`, readable only by
 you. **Sign out** deletes it.
 
 Searching and playing work without signing in.
@@ -85,7 +85,7 @@ cargo test                     # unit and interface tests, no network
 cargo test -- --ignored live   # the same calls against YouTube Music and mpv, without sound
 ```
 
-With a saved sign-in, `live_playlist_edits` makes a private playlist named "Groove test (safe
+With a saved sign-in, `live_playlist_edits` makes a private playlist named "Legato test (safe
 to delete)" in that account, edits it and deletes it again.
 
 Every screen renders without a window, a network or an account, from made-up data:

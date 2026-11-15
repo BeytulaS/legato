@@ -85,9 +85,9 @@ async fn serve(
     controls: Sender<Control>,
     wake: impl Fn() + Clone + 'static,
 ) -> mpris_server::zbus::Result<()> {
-    let player = Player::builder("groove")
-        .identity("Groove")
-        .desktop_entry("groove")
+    let player = Player::builder("legato")
+        .identity("Legato")
+        .desktop_entry("legato")
         .can_play(true)
         .can_pause(true)
         .can_go_next(true)
@@ -132,7 +132,7 @@ async fn serve(
             Update::Track(Some(track), duration) => {
                 let id: String = track.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                 let mut metadata = Metadata::builder().title(track.title).artist([track.artist]).length(time(duration));
-                if let Ok(id) = TrackId::try_from(format!("/dev/groove/track/{id}")) {
+                if let Ok(id) = TrackId::try_from(format!("/dev/legato/track/{id}")) {
                     metadata = metadata.trackid(id);
                 }
                 if let Some(album) = track.album {
