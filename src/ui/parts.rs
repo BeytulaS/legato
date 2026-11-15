@@ -161,21 +161,23 @@ pub fn card(s: &App, key: String, item: &Item) -> El {
     } else {
         art(s, &item.thumb, CARD, round)
     };
+    card_frame(s, key, cover, &item.title, &item.subtitle).on_press(move |s: &mut App| s.open(&open))
+}
+
+/// A cover with two lines under it, for a card to give a press to.
+pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: &str) -> El {
+    let p = &s.pal;
     col().key(key).w(CARD + 16.0).padding(8.0).gap(10.0).radius(p.r(12.0)).hover(p.text.alpha(0.05)).cursor(Cursor::Pointer)
         .press_scale(0.98)
         .child(cover.shadow(10.0, 28.0, Color::BLACK.alpha(0.28)))
         .child(col().gap(2.0)
-            .child(text(item.title.clone()).font(STRONG).color(p.text).truncate())
-            .child(text(item.subtitle.clone()).font(SMALL).color(p.dim).truncate()))
-        .on_press(move |s: &mut App| s.open(&open))
+            .child(text(title.to_string()).font(STRONG).color(p.text).truncate())
+            .child(text(subtitle.to_string()).font(SMALL).color(p.dim).truncate()))
 }
 
-/// A section's title, with a short accent rule before it.
+/// A section's title.
 pub fn heading(s: &App, title: &str) -> El {
-    let p = &s.pal;
-    row().px(8.0).gap(10.0).center_y()
-        .child(el().size(3.0, 16.0).radius(1.5).fill(p.accent))
-        .child(text(title.to_string()).font(H2).color(p.text))
+    text(title.to_string()).font(H2).color(s.pal.text).px(8.0)
 }
 
 pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {

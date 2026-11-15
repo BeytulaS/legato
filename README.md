@@ -8,6 +8,9 @@ It is not made, supported or endorsed by Google.
 
 ## What it does
 
+- A home page of YouTube Music's own shelves: Quick picks, Listen again, mixes made for you,
+  new releases and the rest, with its moods and genres along the top. Signed out, it shows
+  the shelves YouTube Music shows everyone.
 - Search songs, albums, artists and playlists.
 - Album, playlist and artist pages.
 - A queue with shuffle and repeat. When the queue runs out, it carries on with what
@@ -19,7 +22,7 @@ It is not made, supported or endorsed by Google.
 - Your library, liked songs and likes, once you sign in.
 - Media keys and the desktop's bar, through MPRIS.
 
-It leaves out uploads, playlist editing, video, downloads and the home feed.
+It leaves out uploads, playlist editing, video, downloads and podcasts.
 
 ## Install
 

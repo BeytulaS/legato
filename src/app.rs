@@ -11,7 +11,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use crate::api::{Api, Reply, Request};
 use crate::art::Art;
 use crate::lyrics::Lyrics;
-use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track, seconds};
+use crate::model::{Artist, Chip, Collection, Home, Item, Kind, LIKED, Library, SearchResults, Shelf, Tile, Track, seconds};
 use crate::mpris::{Control, Mpris};
 use crate::player::{Event, Player};
 use crate::queue::Queue;
@@ -49,6 +49,7 @@ impl<T> Load<T> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Route {
+    Home,
     Search,
     Library,
     Collection(Kind, String),
@@ -68,6 +69,8 @@ pub enum Playback {
 /// The list a track row sits in, so pressing it queues its neighbours too.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
+    /// A shelf of songs on the home page, by its place there.
+    Home(usize),
     Search,
     Collection,
     Artist,
@@ -93,6 +96,15 @@ pub struct App {
     pub searched: String,
     pub search: Load<SearchResults>,
     pub signed_in: bool,
+    pub home: Load<Home>,
+    /// The chip the home page is filtered by, as the params YouTube Music is sent for it.
+    pub home_chip: Option<String>,
+    /// The moods and genres along the top of the home page, kept while a filtered page loads.
+    pub home_chips: Vec<Chip>,
+    /// More home shelves have been asked for and haven't arrived.
+    home_loading_more: bool,
+    /// The home page is scrolled to within a screen of its end, so more shelves are wanted.
+    home_near_end: bool,
     pub library: Load<Library>,
     pub collection: Load<Collection>,
     pub artist: Load<Artist>,
@@ -128,13 +140,18 @@ impl App {
     pub fn new() -> App {
         App {
             pal: crate::theme::load(),
-            route: Route::Search,
+            route: Route::Home,
             back: Vec::new(),
             query: TextEdit::new(""),
             search_due: None,
             searched: String::new(),
             search: Load::Idle,
             signed_in: false,
+            home: Load::Idle,
+            home_chip: None,
+            home_chips: Vec::new(),
+            home_loading_more: false,
+            home_near_end: false,
             library: Load::Idle,
             collection: Load::Idle,
             artist: Load::Idle,
@@ -175,6 +192,10 @@ impl App {
 
     pub fn tracks(&self, source: Source) -> &[Track] {
         match source {
+            Source::Home(n) => match self.home.ready().and_then(|h| h.shelves.get(n)) {
+                Some(Shelf::Songs { tracks, .. }) => tracks,
+                _ => &[],
+            },
             Source::Search => self.search.ready().map_or(&[], |r| &r.songs),
             Source::Collection => self.collection.ready().map_or(&[], |c| &c.tracks),
             Source::Artist => self.artist.ready().map_or(&[], |a| &a.songs),
@@ -235,9 +256,40 @@ impl App {
                     self.request(Request::Artist(id));
                 }
             }
+            Route::Home => self.load_home(),
             Route::Library => self.load_library(),
             Route::Search | Route::SignIn => {}
         }
+    }
+
+    /// Loads the home page unless it is loaded or loading.
+    fn load_home(&mut self) {
+        if matches!(self.home, Load::Idle | Load::Failed(_)) {
+            self.home = Load::Loading;
+            self.home_loading_more = false;
+            self.request(Request::Home { params: self.home_chip.clone(), more: None });
+        }
+    }
+
+    /// Filters the home page by a mood or genre, or shows it all again when that one is on.
+    pub fn choose_chip(&mut self, params: &str) {
+        self.home_chip = if self.home_chip.as_deref() == Some(params) { None } else { Some(params.to_string()) };
+        self.home = Load::Idle;
+        self.load_home();
+    }
+
+    /// Asks for the shelves after the ones shown, while the page is scrolled near its end.
+    fn more_home(&mut self) {
+        let Some(more) = self.home.ready().and_then(|h| h.more.clone()) else { return };
+        if self.home_near_end && !self.home_loading_more {
+            self.home_loading_more = true;
+            self.request(Request::Home { params: self.home_chip.clone(), more: Some(more) });
+        }
+    }
+
+    pub fn home_near_end(&mut self, near: bool) {
+        self.home_near_end = near;
+        self.more_home();
     }
 
     fn load_library(&mut self) {
@@ -284,6 +336,12 @@ impl App {
 
     /// Plays `source`'s list from `index`. A search result plays alone, with its radio queued
     /// behind it; a track on an album, playlist or artist page brings the rest of the page.
+    /// Plays one song alone, with its radio queued behind it.
+    pub fn play_track(&mut self, track: Track) {
+        self.queue.set(vec![track], 0);
+        self.start_current();
+    }
+
     pub fn play_from(&mut self, source: Source, index: usize) {
         match source {
             Source::Queue => {
@@ -454,6 +512,7 @@ impl App {
                         self.cookie.clear();
                         if changed {
                             self.library = Load::Idle;
+                            self.home = Load::Idle;
                         }
                         if signed_in {
                             self.load_library();
@@ -461,10 +520,51 @@ impl App {
                                 self.route = Route::Library;
                             }
                         } else if matches!(self.route, Route::Library) {
-                            self.route = Route::Search;
+                            self.route = Route::Home;
                         }
                     }
                     Err(e) => self.notify(e),
+                }
+                // The first answer, at launch, is when the home page is first asked for:
+                // then it comes back as the account that is signed in.
+                if self.route == Route::Home {
+                    self.load_home();
+                }
+            }
+            Reply::Home { params, more, home } => {
+                if params != self.home_chip {
+                    return;
+                }
+                if let Ok(home) = &home {
+                    let urls: Vec<Option<String>> = home.shelves.iter().flat_map(|shelf| -> Vec<Option<String>> {
+                        match shelf {
+                            Shelf::Songs { tracks, .. } => tracks.iter().map(|t| t.thumb.clone()).collect(),
+                            Shelf::Cards { tiles, .. } => tiles.iter().map(|t| match t {
+                                Tile::Open(item) => item.thumb.clone(),
+                                Tile::Play(track) => track.thumb.clone(),
+                            }).collect(),
+                        }
+                    }).collect();
+                    self.want_art(&urls);
+                }
+                if more.is_none() {
+                    if let Some(home) = home.as_ref().ok().filter(|h| !h.chips.is_empty()) {
+                        self.home_chips = home.chips.clone();
+                    }
+                    self.home = Load::from(home);
+                    self.more_home();
+                    return;
+                }
+                let Some(shown) = self.home.ready_mut().filter(|h| h.more == more) else { return };
+                self.home_loading_more = false;
+                match home {
+                    Ok(next) => {
+                        shown.shelves.extend(next.shelves);
+                        shown.more = next.more;
+                        // Still near the end when what came was short: keep going.
+                        self.more_home();
+                    }
+                    Err(e) => self.notify(format!("Couldn't load more of the home page: {e}")),
                 }
             }
             Reply::Search(query, result) => {
@@ -738,6 +838,29 @@ mod tests {
         s
     }
 
+    fn shelf(title: &str) -> Shelf {
+        Shelf::Songs { title: title.into(), tracks: vec![track(title)] }
+    }
+
+    #[test]
+    fn more_home_shelves_join_the_page_they_were_asked_for() {
+        let mut s = app();
+        s.home = Load::Ready(Home { chips: Vec::new(), shelves: vec![shelf("a")], more: Some("t1".into()) });
+        let reply = |more: &str, shelves, next: Option<&str>| Reply::Home {
+            params: None,
+            more: Some(more.into()),
+            home: Ok(Home { chips: Vec::new(), shelves, more: next.map(Into::into) }),
+        };
+        s.on_reply(reply("stale", vec![shelf("x")], None));
+        s.on_reply(reply("t1", vec![shelf("b")], Some("t2")));
+        s.on_reply(Reply::Home { params: Some("relax".into()), more: None, home: Ok(Home::default()) });
+        let home = s.home.ready().unwrap();
+        let titles: Vec<&str> = home.shelves.iter().map(Shelf::title).collect();
+        assert_eq!(titles, ["a", "b"], "a stale page and another chip's page are dropped");
+        assert_eq!(home.more.as_deref(), Some("t2"));
+        assert_eq!(s.tracks(Source::Home(1))[0].id, "b");
+    }
+
     #[test]
     fn a_page_track_queues_its_whole_page_and_a_search_result_plays_alone() {
         let mut s = app();
@@ -814,6 +937,6 @@ mod tests {
         s.go_back();
         assert_eq!(s.route, Route::Artist("x".into()));
         s.go_back();
-        assert_eq!(s.route, Route::Search);
+        assert_eq!(s.route, Route::Home);
     }
 }

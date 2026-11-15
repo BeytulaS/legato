@@ -2,7 +2,7 @@
 //! looked at without a network, an account or sound.
 
 use crate::app::{App, Load, Playback, Route};
-use crate::model::{Artist, Collection, Item, Kind, Library, SearchResults, Track};
+use crate::model::{Artist, Chip, Collection, Home, Item, Kind, Library, SearchResults, Shelf, Tile, Track};
 use crate::theme::Palette;
 
 /// Two colours per made-up cover, top-left to bottom-right.
@@ -116,9 +116,32 @@ fn playing(s: &mut App) {
     s.duration = 245.0;
 }
 
+pub fn home(s: &mut App) {
+    base(s);
+    playing(s);
+    s.route = Route::Home;
+    s.home_chips = ["Relax", "Energize", "Focus", "Feel good", "Workout", "Commute", "Sleep"]
+        .iter().map(|t| Chip { title: t.to_string(), params: t.to_lowercase() }).collect();
+    let mixes = ["My Supermix", "Discover Mix", "New Release Mix", "Replay Mix", "Archive Mix"]
+        .iter().enumerate().map(|(i, t)| Tile::Open(item(Kind::Playlist, i, t, "Marlow & the Tide, Nine Violet and more"))).collect();
+    let again = albums().into_iter().map(Tile::Open)
+        .chain(tracks().into_iter().skip(5).take(3).map(Tile::Play))
+        .collect();
+    s.home = Load::Ready(Home {
+        chips: Vec::new(),
+        shelves: vec![
+            Shelf::Songs { title: "Quick picks".into(), tracks: tracks() },
+            Shelf::Cards { title: "Listen again".into(), tiles: again },
+            Shelf::Cards { title: "Mixed for you".into(), tiles: mixes },
+        ],
+        more: Some("more".into()),
+    });
+}
+
 pub fn search(s: &mut App) {
     base(s);
     playing(s);
+    s.route = Route::Search;
     s.query.replace_text("marlow");
     s.searched = "marlow".into();
     s.search = Load::Ready(SearchResults {

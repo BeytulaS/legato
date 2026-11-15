@@ -47,6 +47,7 @@ icons! {
     HEART_FULL = "groove-heart-full": solid!(
         "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
     );
+    HOME = "groove-home": stroke!("M3 10l9-7 9 7v10a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z");
     SEARCH = "groove-search": stroke!("M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z", "M21 21l-4.3-4.3");
     LIBRARY = "groove-library": stroke!("M16 6l4 14", "M12 6v14", "M8 8v12", "M4 4v16");
     QUEUE = "groove-queue": stroke!("M21 15V6", "M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M12 12H3", "M16 6H3", "M12 18H3");

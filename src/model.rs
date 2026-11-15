@@ -67,6 +67,47 @@ pub struct Library {
     pub artists: Vec<Item>,
 }
 
+/// Something on a home shelf: a page to open, or a song or video that plays when pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tile {
+    Open(Item),
+    Play(Track),
+}
+
+/// One row of the home page, under YouTube Music's own title for it ("Quick picks").
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shelf {
+    /// A strip of covers.
+    Cards { title: String, tiles: Vec<Tile> },
+    /// Songs in rows, drawn in columns.
+    Songs { title: String, tracks: Vec<Track> },
+}
+
+#[cfg(test)]
+impl Shelf {
+    pub fn title(&self) -> &str {
+        match self {
+            Shelf::Cards { title, .. } | Shelf::Songs { title, .. } => title,
+        }
+    }
+}
+
+/// A mood or genre that filters the home page ("Relax", "Energize").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub title: String,
+    /// What YouTube Music is sent to filter by it.
+    pub params: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Home {
+    pub chips: Vec<Chip>,
+    pub shelves: Vec<Shelf>,
+    /// Where the shelves after these are asked for; None once there are no more.
+    pub more: Option<String>,
+}
+
 /// The playlist id YouTube Music gives a signed-in account's liked songs.
 pub const LIKED: &str = "LM";
 

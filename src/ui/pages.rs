@@ -9,6 +9,7 @@ use crate::model::{Item, Kind, LIKED};
 
 pub fn main(s: &App) -> El {
     let page = match &s.route {
+        Route::Home => super::home::view(s),
         Route::Search => search(s),
         Route::Library => library(s),
         Route::Collection(..) => collection(s),
@@ -69,7 +70,7 @@ fn top_bar(s: &App) -> El {
 }
 
 /// A page that scrolls as one column.
-fn scroll_page(key: String, content: El) -> El {
+pub fn scroll_page(key: String, content: El) -> El {
     col().key(key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
         .child(content.w_full().px(22.0).pt(TOP).pb(28.0).gap(32.0))
 }

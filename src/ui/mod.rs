@@ -2,6 +2,7 @@
 //! now-playing bar under all three.
 
 mod bar;
+mod home;
 mod icons;
 mod now;
 mod pages;
@@ -93,6 +94,8 @@ fn sidebar(s: &App) -> El {
     let p = &s.pal;
     let liked = Route::Collection(Kind::Playlist, LIKED.into());
     let mut nav = col().gap(2.0)
+        .child(nav_row(s, "nav-home", "Home", &icons::HOME, s.route == Route::Home)
+            .on_press(|s: &mut App| s.go(Route::Home)))
         .child(nav_row(s, "nav-search", "Search", &icons::SEARCH, s.route == Route::Search)
             .on_press(|s: &mut App| s.go(Route::Search)));
     if s.signed_in {
@@ -245,6 +248,33 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn home_plays_picks_with_their_shelf_and_covers_alone_and_opens_pages() {
+        let mut rt = runtime(fixtures::home);
+        // Quick picks: the second column's first song, with the rest of the shelf after it.
+        click(&mut rt, "home-0-4");
+        assert_eq!(rt.state.queue.tracks.len(), 10);
+        assert_eq!(rt.state.queue.current().unwrap().title, "Half a Summer");
+        // A song's cover plays it alone, and its radio follows.
+        click(&mut rt, "home-1-4");
+        assert_eq!(rt.state.queue.tracks.len(), 1);
+        assert_eq!(rt.state.queue.current().unwrap().title, "Night Bus North");
+        click(&mut rt, "home-1-0");
+        assert_eq!(rt.state.route, Route::Collection(Kind::Album, "Album-0".into()));
+        click(&mut rt, "back");
+        assert_eq!(rt.state.route, Route::Home);
+    }
+
+    #[test]
+    fn a_chip_filters_home_and_pressing_it_again_clears_it() {
+        let mut rt = runtime(fixtures::home);
+        click(&mut rt, "chip-1");
+        assert_eq!(rt.state.home_chip.as_deref(), Some("energize"));
+        assert!(matches!(rt.state.home, crate::app::Load::Loading));
+        click(&mut rt, "chip-1");
+        assert_eq!(rt.state.home_chip, None, "the chips stay while the filtered page loads");
     }
 
     #[test]

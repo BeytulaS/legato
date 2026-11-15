@@ -4,6 +4,7 @@ mod api;
 mod app;
 mod art;
 mod fixtures;
+mod home;
 mod lyrics;
 mod model;
 mod mpris;
@@ -52,6 +53,7 @@ fn main() {
         min_size: Some((820.0, 520.0)),
         scenes: &[
             ("empty", fixtures::empty),
+            ("home", fixtures::home),
             ("search", fixtures::search),
             ("album", fixtures::album),
             ("artist", fixtures::artist),

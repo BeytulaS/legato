@@ -17,7 +17,7 @@ use ytmapi_rs::parse::{ParsedSongArtist, PlaylistItem, SearchResultPlaylist};
 use ytmapi_rs::query::GetPlaylistTracksQuery;
 
 use crate::lyrics::{self as words, Lyrics};
-use crate::model::{Artist, Collection, Item, Kind, LIKED, Library, SearchResults, Track};
+use crate::model::{Artist, Collection, Home, Item, Kind, LIKED, Library, SearchResults, Track};
 
 #[derive(Debug)]
 pub enum Request {
@@ -25,6 +25,8 @@ pub enum Request {
     SignIn(String),
     SignOut,
     Search(String),
+    /// The home page, filtered by a chip's params; with a token, the shelves after those shown.
+    Home { params: Option<String>, more: Option<String> },
     Library,
     Collection(Kind, String),
     Artist(String),
@@ -43,6 +45,8 @@ pub enum Reply {
     /// Whether an account is signed in, at launch and after each sign-in or sign-out.
     Auth(Res<bool>),
     Search(String, Res<SearchResults>),
+    /// Answers the `Home` request with the same params and token.
+    Home { params: Option<String>, more: Option<String>, home: Res<Home> },
     Library(Res<Library>),
     Collection(String, Res<Collection>),
     Artist(String, Res<Artist>),
@@ -179,6 +183,11 @@ impl Worker {
                 let found = with_client!(&client, |yt| search(yt, &query).await);
                 Reply::Search(query, found)
             }
+            Request::Home { params, more } => {
+                let query = crate::home::HomeQuery { params: params.clone(), more: more.clone() };
+                let home = with_client!(&client, |yt| home(yt, &query).await);
+                Reply::Home { params, more, home }
+            }
             Request::Library => Reply::Library(match &client {
                 Client::SignedIn(yt) => library(yt).await,
                 _ => Err("Sign in to see your library.".into()),
@@ -283,7 +292,7 @@ fn thumb(thumbnails: &[Thumbnail], want: u64) -> Option<String> {
 }
 
 /// Google's image host sizes a picture by a `=w60-h60` suffix; ask for the size that draws sharp.
-fn resized(url: &str, want: u64) -> String {
+pub fn resized(url: &str, want: u64) -> String {
     match url.rsplit_once("=w") {
         Some((base, size)) if url.contains("googleusercontent.com") && size.contains("-h") => {
             let rest = size.split_once('-').and_then(|(_, h)| h.split_once('-')).map_or(String::new(), |(_, r)| format!("-{r}"));
@@ -293,8 +302,8 @@ fn resized(url: &str, want: u64) -> String {
     }
 }
 
-const ROW: u64 = 120;
-const CARD: u64 = 360;
+pub const ROW: u64 = 120;
+pub const CARD: u64 = 360;
 const HERO: u64 = 544;
 
 fn names(artists: &[ParsedSongArtist]) -> String {
@@ -354,9 +363,15 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
 
 /// A browser's cookies rarely include the EU consent cookie for music.youtube.com, without which
 /// every request lands on the consent page and is served signed out.
-fn with_consent(cookie: &str) -> String {
+pub fn with_consent(cookie: &str) -> String {
     let cookie = cookie.trim().trim_end_matches(';');
     if cookie.split(';').any(|c| c.trim_start().starts_with("SOCS=")) { cookie.to_string() } else { format!("{cookie}; SOCS=CAI") }
+}
+
+async fn home<A: AuthToken>(yt: &YtMusic<A>, query: &crate::home::HomeQuery) -> Res<Home> {
+    let raw = yt.raw_json_query::<crate::home::HomeQuery>(query).await.map_err(text)?;
+    let page: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    Ok(crate::home::read(&page))
 }
 
 /// Whether YouTube served a request as a signed-in account, from the `logged_in` flag it
@@ -601,6 +616,9 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let yt = anonymous().await.unwrap();
+            let front = home(&yt, &crate::home::HomeQuery { params: None, more: None }).await.unwrap();
+            println!("home signed out: {} shelves, {} chips", front.shelves.len(), front.chips.len());
+            assert!(!front.shelves.is_empty());
             let found = search(&yt, "daft punk discovery").await.unwrap();
             println!("songs {} albums {} artists {} playlists {}", found.songs.len(), found.albums.len(), found.artists.len(), found.playlists.len());
             assert!(!found.songs.is_empty() && !found.albums.is_empty() && !found.artists.is_empty());
@@ -648,6 +666,47 @@ mod tests {
                 }
             }
             assert!(lib.is_ok_and(|l| !l.playlists.is_empty()) && liked.is_ok());
+        });
+    }
+
+    /// The home page's chips filter it, and its albums, playlists and mixes open:
+    /// `cargo test -- --ignored live_home_opens`. Prints titles and counts only.
+    #[test]
+    #[ignore = "needs the network and a saved sign-in"]
+    fn live_home_opens() {
+        use crate::model::{Shelf, Tile};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cookie = std::fs::read_to_string(cookie_path().unwrap()).expect("no saved sign-in");
+            let yt = YtMusic::from_cookie(with_consent(&cookie)).await.unwrap();
+            let mut first = home(&yt, &crate::home::HomeQuery { params: None, more: None }).await.unwrap();
+            let mut more = first.more.clone();
+            while let Some(token) = more.take() {
+                let next = home(&yt, &crate::home::HomeQuery { params: None, more: Some(token) }).await.unwrap();
+                first.shelves.extend(next.shelves);
+                more = next.more;
+            }
+            let chip = first.chips.get(1).expect("chips");
+            let filtered = home(&yt, &crate::home::HomeQuery { params: Some(chip.params.clone()), more: None }).await.unwrap();
+            println!("{}: {} shelves, {} chips, more {}", chip.title, filtered.shelves.len(), filtered.chips.len(), filtered.more.is_some());
+            assert!(!filtered.shelves.is_empty());
+            let mut tried = std::collections::HashSet::new();
+            for shelf in &first.shelves {
+                let Shelf::Cards { title, tiles } = shelf else { continue };
+                for tile in tiles {
+                    let Tile::Open(item) = tile else { continue };
+                    let kind_prefix = (item.kind, item.id.chars().take(4).collect::<String>());
+                    if !tried.insert(kind_prefix.clone()) {
+                        continue;
+                    }
+                    let opened = match item.kind {
+                        Kind::Album => album(&yt, &item.id).await.map(|c| c.tracks.len()),
+                        Kind::Playlist => playlist(&yt, &item.id).await.map(|c| c.tracks.len()),
+                        Kind::Artist => artist(&yt, &item.id).await.map(|a| a.songs.len()),
+                    };
+                    println!("{title} / {:?} {}…: {:?}", item.kind, kind_prefix.1, opened);
+                }
+            }
         });
     }
 }
