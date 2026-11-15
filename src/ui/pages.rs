@@ -52,7 +52,7 @@ fn top_bar(s: &App) -> El {
     let back = if s.back.is_empty() {
         el().size(36.0, 36.0)
     } else {
-        icon_button(s, "back", "Back", &icons::BACK, 20.0, p.dim).on_press(|s: &mut App| s.go_back())
+        icon_button(s, "back", "Back", &icons::BACK, 20.0, p.dim).help_keys(["Backspace"]).on_press(|s: &mut App| s.go_back())
     };
     // The bar's blur paints its own box, not the sheet's, so it takes the sheet's top corners
     // and sits a point inside its rim, which stays visible round the top.
@@ -65,7 +65,7 @@ fn top_bar(s: &App) -> El {
             .child(icon(&icons::SEARCH, 15.0).color(p.faint))
             .child(field))
         .child(spacer())
-        .child(icon_button(s, "help-button", "Keyboard shortcuts", &icons::HELP, 18.0, p.faint)
+        .child(icon_button(s, "help-button", "Keyboard shortcuts", &icons::HELP, 18.0, p.faint).help_keys(["?"])
             .on_press(|s: &mut App| s.show_help = !s.show_help))
 }
 

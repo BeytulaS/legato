@@ -3,9 +3,10 @@
 use std::borrow::Cow;
 
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, Drag, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, HelpLook, Shadow, Cursor, Drag, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 
 use super::icons;
+use crate::theme::Palette;
 use crate::app::{App, Source};
 use crate::model::{Item, Kind, Track};
 
@@ -42,7 +43,7 @@ pub fn equalizer(s: &App, playing: bool, color: Color) -> El {
 
 pub fn icon_button(s: &App, key: &'static str, label: &str, glyph: &'static Icon, size: f32, color: Color) -> El {
     let p = &s.pal;
-    col().key(key).label(label.to_string()).role("button").size(size + 16.0, size + 16.0).center()
+    col().key(key).label(label.to_string()).help(label).role("button").size(size + 16.0, size + 16.0).center()
         .radius(p.r(8.0)).hover(p.text.alpha(0.08)).cursor(Cursor::Pointer)
         .child(icon(glyph, size).color(color))
 }
@@ -68,11 +69,31 @@ pub fn editable(s: &App, source: Source) -> bool {
     source == Source::Collection && s.collection.ready().is_some_and(|c| c.own.is_some())
 }
 
+/// Tooltips in the theme's colours: a raised card like the app's sheets, its edge and corners
+/// theirs, with a shortcut's key as a quiet chip after the words.
+pub fn tooltip(p: &Palette) -> HelpLook {
+    let shadow = |y: f32, blur: f32, a: f32| Shadow { x: 0.0, y, blur, spread: 0.0, color: Color::BLACK.alpha(a), inset: false };
+    HelpLook::system(true)
+        .fill(p.raised)
+        .ink(p.text)
+        .ring(1.0, p.text.alpha(0.12))
+        .radius(p.r(8.0))
+        .padding(10.0, 6.0)
+        .font(TextStyle::new(12.5, 500.0).lh(16.0))
+        .gap(8.0)
+        .delay(0.45)
+        .skip_delay(0.6)
+        .fade(0.14, 0.1, 0.96)
+        .shadows([shadow(2.0, 6.0, 0.18), shadow(8.0, 24.0, 0.28)])
+        .keycaps(p.text.alpha(0.08), p.dim, FIGURE, false)
+        .keycap_shape(18.0, 5.0, p.r(4.0), 3.0, 8.0)
+}
+
 /// A small button in a row that shows while the row is hovered.
 fn row_button(s: &App, label: &str, glyph: &'static Icon) -> El {
     let p = &s.pal;
     col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08)).cursor(Cursor::Pointer)
-        .label(label.to_string()).role("button").group_opacity(0.0, 1.0)
+        .label(label.to_string()).help(label).role("button").group_opacity(0.0, 1.0)
         .child(icon(glyph, 15.0).color(p.dim))
 }
 
@@ -128,7 +149,7 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
                 .on_press(move |s: &mut App| s.add_to(add.clone())));
         }
         line = line.child(col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08))
-            .label(if liked { "Unlike" } else { "Like" }.to_string()).role("button")
+            .label(if liked { "Unlike" } else { "Like" }.to_string()).help(if liked { "Remove from liked songs" } else { "Add to liked songs" }).role("button")
             .child(heart)
             .on_press(move |s: &mut App| s.like(id.clone(), !liked)));
         if editable {
@@ -142,7 +163,8 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     if editable {
         slot = slot.offset(0.0, s.drag_shift(index, PITCH));
         if dragged {
-            slot = slot.raise().shadow(10.0, 28.0, Color::BLACK.alpha(0.3));
+            // It follows the pointer exactly; on the drop it springs into its new place.
+            slot = slot.raise().offset_motion(Anim::INSTANT).shadow(10.0, 28.0, Color::BLACK.alpha(0.3));
         }
     }
     slot
@@ -151,7 +173,7 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
 /// The handle a playlist's row is dragged by to a new place.
 fn grip(s: &App, index: usize) -> El {
     let p = &s.pal;
-    col().key(format!("grip-{index}")).w(GRIP).h(52.0).center().cursor(Cursor::Grab).label("Move".to_string())
+    col().key(format!("grip-{index}")).w(GRIP).h(52.0).center().cursor(Cursor::Grab).label("Move".to_string()).help("Drag to move")
         .group_opacity(0.35, 1.0)
         .child(icon(&icons::GRIP, 15.0).color(p.dim))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
@@ -180,8 +202,12 @@ pub fn track_list(s: &App, source: Source, key: String, header: Option<fn(&App) 
             count,
             PITCH,
             move |s: &App, i| -> Cow<'_, str> {
-                match s.tracks(source).get(i.wrapping_sub(lead)) {
-                    Some(track) if i >= lead => format!("{i}-{}", track.id).into(),
+                // A playlist's own entry ids stay with their songs when one is moved, so the
+                // rows a drop shifts slide into place instead of being built again.
+                let own = s.collection.ready().and_then(|c| c.own.as_ref()).filter(|_| source == Source::Collection);
+                match (s.tracks(source).get(i.wrapping_sub(lead)), own.and_then(|o| o.get(i.wrapping_sub(lead)))) {
+                    (Some(_), Some(entry)) if i >= lead => entry.as_str().into(),
+                    (Some(track), _) if i >= lead => format!("{i}-{}", track.id).into(),
                     _ => "header".into(),
                 }
             },

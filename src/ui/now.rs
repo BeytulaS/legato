@@ -35,7 +35,7 @@ fn about(s: &App, cx: &Cx<App>, track: &Track) -> El {
     // shrinks it instead of letting it spill over the lyrics or push the title off.
     let [w, h] = cx.layout_size("now-left").unwrap_or([420.0, 640.0]);
     let side = w.min(h - 56.0 - 150.0).clamp(140.0, 560.0);
-    let close = icon_button(s, "now-close", "Close", &icons::DOWN, 22.0, p.dim).on_press(|s: &mut App| s.toggle_now());
+    let close = icon_button(s, "now-close", "Close", &icons::DOWN, 22.0, p.dim).help_keys(["F"]).on_press(|s: &mut App| s.toggle_now());
     col().key("now-left").w_frac(0.38).min_w(240.0).max_w(560.0).h_full().pt(16.0)
         .child(close.ml(-8.0))
         .child(col().w_full().grow(1.0).min_h(0.0).gap(20.0).justify_center()

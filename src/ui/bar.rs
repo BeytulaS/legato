@@ -39,10 +39,10 @@ fn now_playing(s: &App) -> El {
         .on_press(|s: &mut App| s.toggle_now());
     let mut side = side.child(opener);
     if s.signed_in {
-        side = side.child(icon_button(s, "add-current", "Add to playlist", &icons::ADD_TO, 16.0, p.dim)
+        side = side.child(icon_button(s, "add-current", "Add to playlist", &icons::ADD_TO, 16.0, p.dim).help_keys(["A"]).help_above()
             .on_press(|s: &mut App| s.add_current()));
     }
-    side.child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink)
+    side.child(icon_button(s, "like", if liked { "Unlike" } else { "Like" }, glyph, 16.0, ink).help_keys(["L"]).help_above()
             .on_press(|s: &mut App| s.toggle_like()))
 }
 
@@ -50,13 +50,14 @@ fn transport(s: &App) -> El {
     let p = &s.pal;
     let active = s.queue.current().is_some();
     let ink = if active { p.text } else { p.faint };
-    let (repeat_glyph, repeat_ink) = match s.queue.repeat {
-        Repeat::Off => (&icons::REPEAT, p.dim),
-        Repeat::All => (&icons::REPEAT, p.accent),
-        Repeat::One => (&icons::REPEAT_ONE, p.accent),
+    let (repeat_glyph, repeat_ink, repeat_help) = match s.queue.repeat {
+        Repeat::Off => (&icons::REPEAT, p.dim, "Repeat: off"),
+        Repeat::All => (&icons::REPEAT, p.accent, "Repeat: all"),
+        Repeat::One => (&icons::REPEAT_ONE, p.accent, "Repeat: this song"),
     };
     let playing = matches!(s.playback, Playback::Playing | Playback::Loading);
     let play = col().key("play").role("button").label(if playing { "Pause" } else { "Play" }.to_string())
+        .help(if playing { "Pause" } else { "Play" }).help_keys(["Space"]).help_above()
         .size(40.0, 40.0).radius(20.0).center().cursor(Cursor::Pointer).press_scale(0.92)
         .fill(if active { p.accent } else { p.text.alpha(0.12) })
         .shadow(4.0, 18.0, if active { p.accent.alpha(0.35) } else { Color::TRANSPARENT })
@@ -64,12 +65,12 @@ fn transport(s: &App) -> El {
         .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0).color(if active { p.on_accent } else { p.faint }))
         .on_press(|s: &mut App| s.toggle_pause());
     let buttons = row().gap(10.0).center_y()
-        .child(icon_button(s, "shuffle", "Shuffle the queue", &icons::SHUFFLE, 16.0, p.dim)
+        .child(icon_button(s, "shuffle", "Shuffle the queue", &icons::SHUFFLE, 16.0, p.dim).help_keys(["S"]).help_above()
             .on_press(|s: &mut App| s.queue.shuffle_upcoming()))
-        .child(icon_button(s, "previous", "Previous", &icons::PREVIOUS, 17.0, ink).on_press(|s: &mut App| s.previous()))
+        .child(icon_button(s, "previous", "Previous", &icons::PREVIOUS, 17.0, ink).help_keys(["P"]).help_above().on_press(|s: &mut App| s.previous()))
         .child(play)
-        .child(icon_button(s, "next", "Next", &icons::NEXT, 17.0, ink).on_press(|s: &mut App| s.next()))
-        .child(icon_button(s, "repeat", "Repeat", repeat_glyph, 16.0, repeat_ink)
+        .child(icon_button(s, "next", "Next", &icons::NEXT, 17.0, ink).help_keys(["N"]).help_above().on_press(|s: &mut App| s.next()))
+        .child(icon_button(s, "repeat", repeat_help, repeat_glyph, 16.0, repeat_ink).help_keys(["R"]).help_above()
             .on_press(|s: &mut App| s.queue.cycle_repeat()));
 
     let fraction = s.scrub.unwrap_or(if s.duration > 0.0 { s.position / s.duration } else { 0.0 });
@@ -92,11 +93,11 @@ fn transport(s: &App) -> El {
 fn extras(s: &App) -> El {
     let p = &s.pal;
     row().key("extras").w_frac(0.28).min_w(200.0).gap(4.0).center_y().justify_end()
-        .child(icon_button(s, "lyrics-button", "Now playing and lyrics", &icons::LYRICS, 16.0, if s.show_now { p.accent } else { p.dim })
+        .child(icon_button(s, "lyrics-button", "Now playing and lyrics", &icons::LYRICS, 16.0, if s.show_now { p.accent } else { p.dim }).help_keys(["F"]).help_above()
             .on_press(|s: &mut App| s.toggle_now()))
-        .child(icon_button(s, "radio", "Start radio from this song", &icons::RADIO, 16.0, p.dim)
+        .child(icon_button(s, "radio", "Start radio from this song", &icons::RADIO, 16.0, p.dim).help_above()
             .on_press(|s: &mut App| s.start_radio()))
-        .child(icon_button(s, "queue-button", "Queue", &icons::QUEUE, 16.0, if s.show_queue { p.accent } else { p.dim })
+        .child(icon_button(s, "queue-button", "Queue", &icons::QUEUE, 16.0, if s.show_queue { p.accent } else { p.dim }).help_keys(["Q"]).help_above()
             .on_press(|s: &mut App| s.show_queue = !s.show_queue))
         .child(icon(&icons::VOLUME, 16.0).color(p.dim).ml(6.0))
         .child(slider(s, "volume", "Volume", s.volume / 100.0, |s, f, phase| {

@@ -51,6 +51,7 @@ fn ambient(s: &App) -> El {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let p = &s.pal;
+    cx.help_look(parts::tooltip(p));
     let mut body = row().w_full().grow(1.0).min_h(0.0).gap(GAP).pr(GAP).pt(GAP);
     if s.show_now {
         // The view shows the queue as a tab of its own.
@@ -427,12 +428,33 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(rt.state.dragging.map(|d| (d.from, d.to)), Some((0, 2)));
+        let drawn = |rt: &Runtime<App>| ["entry-0", "entry-1", "entry-2", "entry-3"].map(|k| rt.presented(k).expect(k).0[1]);
+        let held = drawn(&rt);
         rt.pointer_up(x, y + 115.0);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.dragging, None);
+        // The drop doesn't jolt the list: each row starts from where it was drawn.
+        for (before, after) in held.iter().zip(drawn(&rt)) {
+            assert!((before - after).abs() < 4.0, "{held:?} became {:?}", drawn(&rt));
+        }
         assert_eq!(titles(&rt)[..3], ["Slow Orbit", "Kitchen Radio", "Paper Lanterns"]);
         assert_eq!(rt.state.collection.ready().unwrap().own.as_ref().unwrap()[..3], ["entry-1", "entry-2", "entry-0"]);
         assert_eq!(rt.state.queue.tracks.len(), 10, "the drop didn't play anything");
+    }
+
+    #[test]
+    fn resting_on_an_icon_button_names_it_and_its_key() {
+        let mut rt = runtime(fixtures::album);
+        let (x, y) = rt.find("shuffle").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (tip, _) = rt.help_tooltip().expect("a tooltip after a rest");
+        assert!(tip.starts_with("Shuffle the queue") && tip.contains('S'), "{tip:?}");
+        let help = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help);
+        assert_eq!(help("repeat").as_deref().map(|h| h.starts_with("Repeat: ")), Some(true));
+        assert!(help("like").is_some() && help("next").is_some() && help("play").is_some());
     }
 
     #[test]
