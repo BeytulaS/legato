@@ -119,6 +119,7 @@ pub struct App {
     search_due: Option<Instant>,
     /// The query `search` holds or is loading results for.
     pub searched: String,
+    searches: std::collections::HashMap<String, SearchResults>,
     pub search: Load<SearchResults>,
     pub signed_in: bool,
     pub home: Load<Home>,
@@ -152,7 +153,7 @@ pub struct App {
     pub dragging: Option<Lift>,
     /// The now-playing view, with the cover large and the lyrics, is open over the pages.
     pub show_now: bool,
-    /// Zen: only the cover, the title and artist, and bars moving with the sound, over the
+    /// Zen: only the cover, the title and artist, and a wave moving with the sound, over the
     /// whole window.
     pub zen: bool,
     pub meter: crate::meter::Meter,
@@ -174,6 +175,11 @@ pub struct App {
 }
 
 const NOTICE: Duration = Duration::from_secs(6);
+/// How long typing must pause before a search goes out. Each one is four requests, so not
+/// every letter; YouTube then takes about half a second to answer.
+const SEARCH_PAUSE: Duration = Duration::from_millis(220);
+/// Searches whose results are kept, so going back to one shows it at once.
+const SEARCHES_KEPT: usize = 40;
 
 impl App {
     pub fn pal(&self) -> Palette {
@@ -202,6 +208,7 @@ impl App {
             query: TextEdit::new(""),
             search_due: None,
             searched: String::new(),
+            searches: Default::default(),
             search: Load::Idle,
             signed_in: false,
             home: Load::Idle,
@@ -509,8 +516,8 @@ impl App {
     }
 
     pub fn search_changed(&mut self, tx: &mut Tx) {
-        self.search_due = Some(Instant::now() + Duration::from_millis(350));
-        tx.wake_after(Duration::from_millis(360));
+        self.search_due = Some(Instant::now() + SEARCH_PAUSE);
+        tx.wake_after(SEARCH_PAUSE + Duration::from_millis(10));
     }
 
     pub fn run_search(&mut self) {
@@ -523,6 +530,11 @@ impl App {
             return;
         }
         self.searched = query.clone();
+        if let Some(found) = self.searches.get(&query).cloned() {
+            self.want_art(&found.covers());
+            self.search = Load::Ready(found);
+            return;
+        }
         self.search = Load::Loading;
         self.request(Request::Search(query));
     }
@@ -840,6 +852,12 @@ impl App {
                 }
             }
             Reply::Search(query, result) => {
+                if let Ok(found) = &result {
+                    if self.searches.len() >= SEARCHES_KEPT {
+                        self.searches.clear();
+                    }
+                    self.searches.insert(query.clone(), found.clone());
+                }
                 if query != self.searched {
                     return;
                 }
@@ -1046,7 +1064,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
     if s.zen && s.settings.bars {
         let quiet = s.playback != Playback::Playing;
         if s.meter.step(Instant::now(), quiet) {
-            // The bars follow the sound exactly; the meter does its own easing.
+            // The wave follows the sound exactly; the meter does its own easing.
             tx.instant();
             tx.wake_after(Duration::from_millis(16));
             changed = true;
@@ -1196,6 +1214,22 @@ mod tests {
         assert_eq!(titles, ["a", "b"], "a stale page and another chip's page are dropped");
         assert_eq!(home.more.as_deref(), Some("t2"));
         assert_eq!(s.tracks(Source::Home(1))[0].id, "b");
+    }
+
+    #[test]
+    fn a_search_made_before_shows_at_once() {
+        let mut s = app();
+        let found = SearchResults { songs: vec![track("x")], ..SearchResults::default() };
+        s.query.text = "daft".into();
+        s.run_search();
+        assert!(matches!(s.search, Load::Loading));
+        s.on_reply(Reply::Search("daft".into(), Ok(found.clone())));
+        s.query.text = "daft punk".into();
+        s.run_search();
+        assert!(matches!(s.search, Load::Loading));
+        s.query.text = "daft".into();
+        s.run_search();
+        assert_eq!(s.search.ready(), Some(&found));
     }
 
     #[test]

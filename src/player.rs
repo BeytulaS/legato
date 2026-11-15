@@ -37,20 +37,25 @@ pub const BANDS: usize = CENTRES.len();
 
 /// An audio filter that leaves the sound as it is and measures each band's loudness on the way.
 /// It costs mpv several times the work of playing alone, so it runs only while it is shown.
-/// Each band is filtered from a copy of the sound and merged back as a channel of its own, so one
-/// `astats` measures them all and reports through mpv's `af-metadata`; a last `pan` keeps only
-/// the original two channels for the speakers.
+/// Each band is filtered from a mono copy of the sound and merged back as a channel of its own,
+/// so one `astats` measures them all and reports through mpv's `af-metadata`; a last `pan` keeps
+/// only the original two channels for the speakers.
+///
+/// Most of the cost is `astats`, and two settings halve it. `threads=1`: left alone, it wakes a
+/// pool of threads for every frame to share out ten channels, which takes longer than the
+/// measuring. Frames of 1536 samples: its work per frame is large, and 31 readings a second are
+/// plenty for a wave that is eased anyway.
 fn meter() -> String {
     let n = BANDS;
-    let mut g = format!("aformat=channel_layouts=stereo,asplit={}[m]", n + 1);
+    let mut g = format!("asetnsamples=1536,aformat=channel_layouts=stereo,asplit=2[m][s];[s]pan=mono|c0=0.5*c0+0.5*c1,asplit={n}");
     (0..n).for_each(|i| g += &format!("[i{i}]"));
     for (i, f) in CENTRES.iter().enumerate() {
-        g += &format!(";[i{i}]bandpass=f={f}:width_type=o:w=1,pan=mono|c0=0.5*c0+0.5*c1[o{i}]");
+        g += &format!(";[i{i}]bandpass=f={f}:width_type=o:w=1[o{i}]");
     }
     g += ";[m]";
     (0..n).for_each(|i| g += &format!("[o{i}]"));
     g += &format!("amerge=inputs={},astats=metadata=1:reset=1:measure_overall=none:measure_perchannel=RMS_level,pan=stereo|c0=c0|c1=c1", n + 1);
-    format!("@meter:lavfi=[{g}]")
+    format!("@meter:lavfi=[{g}]:o=[threads=1]")
 }
 
 /// The id the band levels are observed under, so they can be unobserved.

@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -88,6 +88,7 @@ impl Api {
             runtime.block_on(async move {
                 let worker = Arc::new(Worker {
                     client: RwLock::new(Client::None),
+                    first_home: Mutex::new(None),
                     http: reqwest::Client::new(),
                     art: Semaphore::new(6),
                     replies: reply_tx,
@@ -128,6 +129,8 @@ macro_rules! with_client {
 
 struct Worker {
     client: RwLock<Client>,
+    /// The home page that came with the launch's sign-in check, until the window asks for it.
+    first_home: Mutex<Option<Home>>,
     http: reqwest::Client,
     art: Semaphore,
     replies: Sender<Reply>,
@@ -144,27 +147,42 @@ impl Worker {
     /// Signs in with the saved cookie when there is one, otherwise connects signed out.
     async fn connect(&self) -> Res<bool> {
         let saved = cookie_path().and_then(|p| std::fs::read_to_string(p).ok()).filter(|c| !c.trim().is_empty());
-        if let Some(cookie) = saved {
-            let signed_in = match YtMusic::from_cookie(with_consent(&cookie)).await {
-                Ok(yt) => signed_in(&yt).await.map(|ok| ok.then_some(yt)),
-                Err(e) => Err(text(e)),
-            };
-            match signed_in {
-                Ok(Some(yt)) => {
-                    *self.client.write().await = Client::SignedIn(yt);
-                    return Ok(true);
+        let Some(cookie) = saved.as_deref().map(with_consent) else {
+            return self.connect_anonymous().await.map(|_| false);
+        };
+        // The quick way in is one request: the home page, asked for with the client version the
+        // last launch saved. Its answer also says whether YouTube saw an account.
+        if let Some(yt) = remembered(&cookie) {
+            let query = crate::home::HomeQuery { params: None, more: None };
+            let page = yt.raw_json_query::<crate::home::HomeQuery>(&query).await.ok();
+            let page = page.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+            if let Some(page) = page.filter(reports_signed_in) {
+                *self.first_home.lock().unwrap() = Some(crate::home::read(&page));
+                *self.client.write().await = Client::SignedIn(yt);
+                if version_is_old() {
+                    tokio::spawn(async move { fresh(&cookie).await.map(drop) });
                 }
-                Ok(None) => {
-                    self.connect_anonymous().await?;
-                    return Err("Your YouTube Music sign-in has expired. Sign in again to see your library.".into());
-                }
-                Err(e) => {
-                    self.connect_anonymous().await?;
-                    return Err(format!("Couldn't check your sign-in ({e}), so you're signed out for now."));
-                }
+                return Ok(true);
             }
         }
-        self.connect_anonymous().await.map(|_| false)
+        let signed_in = match fresh(&cookie).await {
+            Ok(yt) => signed_in(&yt).await.map(|ok| ok.then_some(yt)),
+            Err(e) => Err(text(e)),
+        };
+        match signed_in {
+            Ok(Some(yt)) => {
+                *self.client.write().await = Client::SignedIn(yt);
+                Ok(true)
+            }
+            Ok(None) => {
+                self.connect_anonymous().await?;
+                Err("Your YouTube Music sign-in has expired. Sign in again to see your library.".into())
+            }
+            Err(e) => {
+                self.connect_anonymous().await?;
+                Err(format!("Couldn't check your sign-in ({e}), so you're signed out for now."))
+            }
+        }
     }
 
     async fn connect_anonymous(&self) -> Res<()> {
@@ -174,7 +192,7 @@ impl Worker {
     }
 
     async fn sign_in(&self, cookie: String) -> Res<bool> {
-        let yt = YtMusic::from_cookie(with_consent(&cookie)).await.map_err(|e| format!("That cookie didn't work: {e}"))?;
+        let yt = fresh(&with_consent(&cookie)).await.map_err(|e| format!("That cookie didn't work: {e}"))?;
         // A stale or signed-out cookie parses fine and even returns an empty library, so ask
         // YouTube whether it sees an account.
         if !signed_in(&yt).await.map_err(|e| format!("Couldn't check that cookie: {e}"))? {
@@ -187,6 +205,9 @@ impl Worker {
 
     async fn handle(&self, request: Request) {
         let client = self.client.read().await.clone();
+        if matches!(request, Request::SignIn(_) | Request::SignOut) {
+            *self.first_home.lock().unwrap() = None;
+        }
         let reply = match request {
             Request::SignIn(cookie) => Reply::Auth(self.sign_in(cookie).await),
             Request::SignOut => {
@@ -201,7 +222,11 @@ impl Worker {
             }
             Request::Home { params, more } => {
                 let query = crate::home::HomeQuery { params: params.clone(), more: more.clone() };
-                let home = with_client!(&client, |yt| home(yt, &query).await);
+                let waiting = self.first_home.lock().unwrap().take().filter(|_| params.is_none() && more.is_none());
+                let home = match waiting {
+                    Some(home) => Ok(home),
+                    None => with_client!(&client, |yt| home(yt, &query).await),
+                };
                 Reply::Home { params, more, home }
             }
             Request::Library => Reply::Library(match &client {
@@ -481,6 +506,43 @@ async fn signed_in(yt: &YtMusic<BrowserToken>) -> Res<bool> {
     Ok(reports_signed_in(&json))
 }
 
+/// A signed-in client the way ytmapi makes one: it loads the site's front page to read the
+/// client version out of it. That takes about a second, so the version is saved for
+/// [`remembered`] to use at the next launch.
+async fn fresh(cookie: &str) -> ytmapi_rs::Result<YtMusic<BrowserToken>> {
+    let client = ytmapi_rs::Client::new()?;
+    let token = BrowserToken::from_str(cookie, &client).await?;
+    if let Some(path) = version_path() {
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(path, token.client_version().as_bytes());
+    }
+    ytmapi_rs::YtMusicBuilder::new_with_client(client).with_auth_token(token).build()
+}
+
+/// A signed-in client made without asking YouTube for anything, from the saved client version.
+fn remembered(cookie: &str) -> Option<YtMusic<BrowserToken>> {
+    let version = std::fs::read_to_string(version_path()?).ok()?;
+    ytmapi_rs::YtMusicBuilder::new().with_auth_token(token(cookie, &version)?).build().ok()
+}
+
+/// What ytmapi's own sign-in makes of a cookie and the site's client version.
+fn token(cookie: &str, version: &str) -> Option<BrowserToken> {
+    let sapisid = cookie.split_once("SAPISID=")?.1.split(';').next()?;
+    let version = Some(version.trim()).filter(|v| !v.is_empty())?;
+    serde_json::from_value(serde_json::json!({ "sapisid": sapisid, "client_version": version, "cookies": cookie })).ok()
+}
+
+fn version_path() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("legato/client-version"))
+}
+
+/// The site's client version moves on every few days. YouTube takes old ones for a long while,
+/// so a day-old one is only read again behind a launch that already has its home page.
+fn version_is_old() -> bool {
+    let written = version_path().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+    written.and_then(|at| at.elapsed().ok()).is_none_or(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
+}
+
 fn reports_signed_in(json: &serde_json::Value) -> bool {
     let services = json.pointer("/responseContext/serviceTrackingParams").and_then(|v| v.as_array());
     services.into_iter().flatten()
@@ -729,6 +791,15 @@ mod tests {
     }
 
     #[test]
+    fn makes_a_sign_in_from_a_cookie_and_a_saved_version() {
+        let made = token("a=1; SAPISID=abc; b=2", "1.20261101.01.00\n").unwrap();
+        assert_eq!(made.client_version(), "1.20261101.01.00");
+        assert!(token("a=1; SAPISID=abc", "1.2").is_some());
+        assert!(token("a=1", "1.2").is_none(), "no SAPISID");
+        assert!(token("SAPISID=abc", " ").is_none(), "no version");
+    }
+
+    #[test]
     fn reads_the_signed_in_flag() {
         let flag = |v: &str| serde_json::json!({"responseContext": {"serviceTrackingParams": [
             {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": v}]}]}});
@@ -907,4 +978,6 @@ mod tests {
             result.unwrap();
         });
     }
+
+
 }
