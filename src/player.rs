@@ -1,12 +1,13 @@
-//! Audio through a hidden `mpv`, driven over its JSON IPC socket. mpv asks `yt-dlp` for each
+//! Audio through a hidden `mpv`, driven over its JSON IPC protocol. mpv asks `yt-dlp` for each
 //! stream, so a YouTube change that breaks playback is fixed by updating the `yt-dlp` package.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -54,7 +55,6 @@ const LEVELS: u64 = 9;
 
 pub struct Player {
     child: Option<Child>,
-    socket: PathBuf,
     commands: Sender<Value>,
     pub events: Receiver<Event>,
 }
@@ -66,63 +66,31 @@ impl Player {
 
     /// `extra` goes to mpv as it is; the tests use it to play without a sound device.
     pub fn spawn_with(volume: f64, extra: &[&str], wake: impl Fn() + Send + Clone + 'static) -> Player {
-        let runtime = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
-        let socket = runtime.join(format!("legato-{}.sock", std::process::id()));
-        remove_stale_sockets(&runtime);
         let (commands, command_rx) = channel::<Value>();
         let (event_tx, events) = channel();
-
-        let mut command = Command::new("mpv");
-        command
-            .args(["--no-config", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no"])
-            .args(["--ytdl=yes", "--ytdl-format=bestaudio/best", "--cache=yes", "--audio-client-name=legato"])
-            .args(extra)
-            .arg(format!("--volume={volume}"))
-            .arg(format!("--input-ipc-server={}", socket.display()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: `prctl` is async-signal-safe. It makes the kernel stop mpv if this process dies
-        // without running `Drop`, so a crash never leaves music playing with no window to stop it.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        let child = match command.spawn() {
-            Ok(child) => Some(child),
+        let (child, mut stream) = match start(volume, extra) {
+            Ok(started) => started,
             Err(e) => {
-                let _ = event_tx.send(Event::Failed(format!("Couldn't start mpv: {e}. Install it with: omarchy-pkg-add mpv yt-dlp")));
-                None
+                let _ = event_tx.send(Event::Failed(format!("Couldn't start mpv: {e}. Install it with: {INSTALL}")));
+                return Player { child: None, commands, events };
             }
         };
-
-        if child.is_some() {
-            let path = socket.clone();
-            std::thread::spawn(move || {
-                let Some(mut stream) = connect(&path) else {
-                    let _ = event_tx.send(Event::Failed("mpv started but its control socket never appeared".into()));
-                    wake();
+        std::thread::spawn(move || {
+            if let Ok(reader) = stream.try_clone() {
+                let wake = wake.clone();
+                std::thread::spawn(move || read_events(reader, event_tx, wake));
+            }
+            for (id, name) in ["time-pos", "duration", "pause"].iter().enumerate() {
+                let _ = send(&mut stream, &json!({ "command": ["observe_property", id + 1, name] }));
+            }
+            for command in command_rx {
+                if send(&mut stream, &command).is_err() {
                     return;
-                };
-                if let Ok(reader) = stream.try_clone() {
-                    let wake = wake.clone();
-                    std::thread::spawn(move || read_events(reader, event_tx, wake));
                 }
-                for (id, name) in ["time-pos", "duration", "pause"].iter().enumerate() {
-                    let _ = send(&mut stream, &json!({ "command": ["observe_property", id + 1, name] }));
-                }
-                for command in command_rx {
-                    if send(&mut stream, &command).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        Player { child, socket, commands, events }
+            }
+        });
+        Player { child: Some(child), commands, events }
     }
-
     fn command(&self, args: Value) {
         let _ = self.commands.send(json!({ "command": args }));
     }
@@ -167,31 +135,57 @@ impl Drop for Player {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
-/// A run that was killed never removed its socket; clear those whose process is gone.
-fn remove_stale_sockets(runtime: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(runtime) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix("legato-")?.strip_suffix(".sock"));
-        if pid.is_some_and(|pid| !std::path::Path::new("/proc").join(pid).exists()) {
-            let _ = std::fs::remove_file(entry.path());
+#[cfg(target_os = "macos")]
+const INSTALL: &str = "brew install mpv yt-dlp";
+#[cfg(not(target_os = "macos"))]
+const INSTALL: &str = "omarchy-pkg-add mpv yt-dlp";
+
+#[cfg(target_os = "macos")]
+fn with_homebrew(path: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    for brew in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        if !dirs.iter().any(|d| d.as_os_str() == brew) {
+            dirs.push(brew.into());
         }
     }
+    std::env::join_paths(dirs).unwrap_or_default()
 }
 
-fn connect(path: &PathBuf) -> Option<UnixStream> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if let Ok(stream) = UnixStream::connect(path) {
-            return Some(stream);
-        }
-        std::thread::sleep(Duration::from_millis(30));
+/// mpv's end of the IPC connection is a socket it inherits as fd 3. mpv quits when that
+/// connection closes, and the kernel closes it when this process ends however it ends, so a crash
+/// never leaves music playing with no window to stop it.
+const MPV_FD: i32 = 3;
+
+fn start(volume: f64, extra: &[&str]) -> std::io::Result<(Child, UnixStream)> {
+    let (ours, theirs) = UnixStream::pair()?;
+    let mut command = Command::new("mpv");
+    command
+        .args(["--no-config", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no"])
+        .args(["--ytdl=yes", "--ytdl-format=bestaudio/best", "--cache=yes", "--audio-client-name=legato"])
+        .args(extra)
+        .arg(format!("--volume={volume}"))
+        .arg(format!("--input-ipc-client=fd://{MPV_FD}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // An app opened from Finder gets launchd's bare PATH, which leaves out Homebrew, where mpv
+    // and yt-dlp live. Setting it on the command also lets mpv find yt-dlp.
+    #[cfg(target_os = "macos")]
+    command.env("PATH", with_homebrew(std::env::var_os("PATH")));
+    let fd = theirs.as_raw_fd();
+    // SAFETY: `dup2` and `fcntl` are async-signal-safe. Both sockets are close-on-exec, which
+    // `dup2` drops from the copy; if the socket already is fd 3, clear the flag on it instead.
+    unsafe {
+        command.pre_exec(move || {
+            let r = if fd == MPV_FD { libc::fcntl(fd, libc::F_SETFD, 0) } else { libc::dup2(fd, MPV_FD) };
+            if r == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        });
     }
-    None
+    let child = command.spawn()?;
+    Ok((child, ours))
 }
 
 fn send(stream: &mut UnixStream, command: &Value) -> std::io::Result<()> {

@@ -20,7 +20,7 @@ const GAP: f32 = 6.0;
 const FOCUS: f32 = 0.38;
 
 pub fn view(s: &App, cx: &Cx<App>) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let page = row().key("now").w_full().grow(1.0).min_h(0.0).px(48.0).pb(8.0).gap(56.0);
     let Some(track) = s.queue.current() else {
         return page.center().child(text("Nothing playing").font(H2).color(p.faint));
@@ -30,13 +30,15 @@ pub fn view(s: &App, cx: &Cx<App>) -> El {
 
 /// The cover as large as the column allows, with what is playing under it.
 fn about(s: &App, cx: &Cx<App>, track: &Track) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     // The cover is sized from the room the column really has, so a narrow or short window
     // shrinks it instead of letting it spill over the lyrics or push the title off.
     let [w, h] = cx.layout_size("now-left").unwrap_or([420.0, 640.0]);
     let side = w.min(h - 56.0 - 150.0).clamp(140.0, 560.0);
     let close = icon_button(s, "now-close", "Close", &icons::DOWN, 22.0, p.dim).help_keys(["F"]).on_press(|s: &mut App| s.toggle_now());
-    col().key("now-left").w_frac(0.38).min_w(240.0).max_w(560.0).h_full().pt(16.0)
+    // Under the macOS window buttons, a few points lower clears them and centres it on the tabs.
+    let top = if cx.titlebar_inset() > 0.0 { 19.0 } else { 16.0 };
+    col().key("now-left").w_frac(0.38).min_w(240.0).max_w(560.0).h_full().pt(top)
         .child(close.ml(-8.0))
         .child(col().w_full().grow(1.0).min_h(0.0).gap(20.0).justify_center()
             .child(cover(s, track, side))
@@ -48,7 +50,7 @@ fn about(s: &App, cx: &Cx<App>, track: &Track) -> El {
 
 /// The cover at full size once it has arrived, the bar's small copy until then.
 fn cover(s: &App, track: &Track, side: f32) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let large = track.thumb.as_deref().map(crate::api::large);
     let pixels = large.as_deref().and_then(|u| s.art.pixels(u)).or_else(|| track.thumb.as_deref().and_then(|u| s.art.pixels(u)));
     let tile = col().size(side, side).radius(p.r(14.0)).fill(p.raised).shadow(24.0, 72.0, Color::BLACK.alpha(0.5));
@@ -61,7 +63,7 @@ fn cover(s: &App, track: &Track, side: f32) -> El {
 /// Lyrics or what's up next, as two tabs, so the queue never squeezes the view into a third
 /// column.
 fn side(s: &App, cx: &Cx<App>, track: &Track) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let tab = |key: &'static str, label: &str, on: bool, queue: bool| {
         row().key(key).role("tab").h(32.0).px(14.0).center_y().radius(16.0).cursor(Cursor::Pointer)
             .fill(if on { p.text.alpha(0.1) } else { Color::TRANSPARENT }).hover(p.text.alpha(0.06))
@@ -89,7 +91,7 @@ fn side(s: &App, cx: &Cx<App>, track: &Track) -> El {
 }
 
 fn lyrics(s: &App, cx: &Cx<App>, track: &Track) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let quiet = |title: &str, detail: &str| {
         col().key("lyrics-quiet").w_full().grow(1.0).center().gap(6.0).pb(60.0)
             .child(icon(&icons::LYRICS, 26.0).color(p.accent.alpha(0.7)).mb(8.0))
@@ -108,7 +110,7 @@ fn lyrics(s: &App, cx: &Cx<App>, track: &Track) -> El {
 
 /// Untimed words, to read at your own pace.
 fn untimed(s: &App, lyrics: &Lyrics) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let mut list = col().w_full().px(12.0).pt(8.0).pb(48.0);
     for line in &lyrics.lines {
         list = list.child(text(line.text.clone()).font(UNTIMED).color(p.text.alpha(0.85)).wrap().min_h(30.0));
@@ -119,7 +121,7 @@ fn untimed(s: &App, lyrics: &Lyrics) -> El {
 /// Timed lines in a window that slides, rather than scrolls, to keep the line being sung a
 /// little above the middle, gliding from line to line as the words fade.
 fn timed(s: &App, cx: &Cx<App>, lyrics: &Lyrics) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let now = s.lyric_line;
     let focus = now.unwrap_or(0);
     // Heights alone, which don't change as the lines slide, place the focused line.

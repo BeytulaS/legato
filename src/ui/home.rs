@@ -49,7 +49,7 @@ fn chips(s: &App) -> Option<El> {
     if s.home_chips.is_empty() {
         return None;
     }
-    let p = &s.pal;
+    let p = &s.pal();
     let mut strip = row().gap(8.0).py(2.0);
     for (i, chip) in s.home_chips.iter().enumerate() {
         let on = s.home_chip.as_deref() == Some(chip.params.as_str());
@@ -67,7 +67,7 @@ fn chips(s: &App) -> Option<El> {
 
 /// A strip of covers that scrolls sideways.
 fn covers(s: &App, n: usize, title: &str, tiles: &[Tile]) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let mut strip = row().gap(4.0);
     for (i, tile) in tiles.iter().enumerate() {
         let key = format!("home-{n}-{i}");
@@ -102,7 +102,7 @@ fn songs(s: &App, n: usize, title: &str, tracks: &[Track]) -> El {
 }
 
 fn pick(s: &App, n: usize, i: usize, track: &Track) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let current = is_current(s, track);
     let cover = playing_over(s, track, art(s, &track.thumb, 44.0, p.r(6.0)), 44.0, p.r(6.0));
     let by = match &track.album {

@@ -1,7 +1,8 @@
 # Legato
 
-A small native YouTube Music client for everyday listening. It follows the Omarchy theme
-live, is drawn on the GPU with [Rune](https://github.com/anomalyco/rune), and plays through
+A small native YouTube Music client for everyday listening, for Linux and macOS. On Omarchy it
+follows the theme live; elsewhere it is black or white to match the system's dark or light
+appearance, in the system's accent colour. It is drawn on the GPU with [Rune](https://github.com/anomalyco/rune), and plays through
 `mpv` and `yt-dlp`.
 
 It is not made, supported or endorsed by Google.
@@ -25,20 +26,27 @@ It is not made, supported or endorsed by Google.
 - Your library, liked songs and likes, once you sign in.
 - Add any song to one of your playlists, or to a new one, from its row or the bar. On your
   own playlists, take songs out and drag them into a new order by the handle at the left.
-- Media keys and the desktop's bar, through MPRIS.
+- Media keys and the desktop's bar, through MPRIS (Linux only).
 
 It leaves out uploads, renaming and deleting playlists, video, downloads and podcasts.
 
 ## Install
 
-It needs `mpv`, `yt-dlp` and a Rust toolchain.
+It needs `mpv`, `yt-dlp` and a Rust toolchain. On macOS, get them with Homebrew:
+
+```sh
+brew install rustup mpv yt-dlp && rustup default stable
+```
+
+Then:
 
 ```sh
 bin/install
 ```
 
-This builds a release binary and installs `legato`, its launcher entry and its icon under
-`~/.local`. `legato some words` opens on a search for those words.
+This builds a release binary and installs `legato` under `~/.local/bin`. On Linux it also adds
+a launcher entry and an icon under `~/.local/share`; on macOS it adds `Legato.app` to
+`~/Applications`. `legato some words` opens on a search for those words.
 
 ## Signing in
 
@@ -47,8 +55,8 @@ YouTube Music has no sign-in for other apps, so Legato uses your browser's sessi
 from music.youtube.com in a private window and paste it in, then close that window without
 signing out. Copy it from a private window because a normal browser keeps refreshing Google's
 session cookies, and each refresh retires the copy Legato holds. When that happens, Legato says the
-sign-in has expired. The cookie is stored in `~/.config/legato/cookie`, readable only by
-you. **Sign out** deletes it.
+sign-in has expired. The cookie is stored in `~/.config/legato/cookie` (on macOS,
+`~/Library/Application Support/legato/cookie`), readable only by you. **Sign out** deletes it.
 
 Searching and playing work without signing in.
 
@@ -78,7 +86,8 @@ Searching and playing work without signing in.
 YouTube changes how streams are served from time to time, and `yt-dlp` follows. Update it:
 
 ```sh
-omarchy-pkg-add yt-dlp
+omarchy-pkg-add yt-dlp   # Omarchy
+brew upgrade yt-dlp      # macOS
 ```
 
 ## Developing

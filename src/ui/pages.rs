@@ -43,7 +43,7 @@ fn glow(s: &App) -> Option<El> {
 }
 
 fn top_bar(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let field = text_input(&s.query, BODY).key("search-field").label("Search").single_line().grow(1.0).min_w(0.0)
         .color(p.text).placeholder("Search songs, albums, artists", p.faint)
         .on_edit(|s: &mut App| &mut s.query)
@@ -127,7 +127,7 @@ fn library(s: &App) -> El {
 }
 
 fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, subtitle: &str, source: Source) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     const SIZE: f32 = 212.0;
     let has_tracks = !s.tracks(source).is_empty();
     let mut actions = row().gap(10.0).pt(10.0);
@@ -153,7 +153,7 @@ fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, s
 fn collection_hero(s: &App) -> El {
     let Some(c) = s.collection.ready() else { return el() };
     let kind = if c.kind == Kind::Album { "ALBUM" } else { "PLAYLIST" };
-    let p = &s.pal;
+    let p = &s.pal();
     let label = |t: &str| text(t.to_string()).font(CAPS).color(p.faint);
     // The same columns as the rows under it, which have a handle and a cross on a playlist
     // the account owns.
@@ -223,7 +223,7 @@ const STEPS: [&str; 5] = [
 ];
 
 fn sign_in(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let mut steps = col().gap(10.0);
     for (i, step) in STEPS.iter().enumerate() {
         steps = steps.child(row().gap(12.0)

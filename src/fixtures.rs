@@ -94,7 +94,7 @@ fn albums() -> Vec<Item> {
 }
 
 fn base(s: &mut App) {
-    s.pal = Palette::fallback();
+    s.omarchy = None;
     for n in 0..COVERS.len() {
         let (pixels, brightness) = paint(n);
         s.art.put(&format!("fixture:{n}"), pixels, brightness);
@@ -221,7 +221,7 @@ pub fn queue(s: &mut App) {
 }
 
 pub fn sign_in(s: &mut App) {
-    s.pal = Palette::fallback();
+    s.omarchy = None;
     s.route = Route::SignIn;
 }
 
@@ -282,11 +282,11 @@ pub fn sign_out(s: &mut App) {
 }
 
 pub fn empty(s: &mut App) {
-    s.pal = Palette::fallback();
+    s.omarchy = None;
 }
 
 /// The search scene in a light theme, to check that nothing assumes a dark one.
 pub fn light(s: &mut App) {
     search(s);
-    s.pal = Palette::from_toml("accent = \"#3b6ea5\"\nbackground = \"#f4f1ea\"\nforeground = \"#2b2a27\"", 0.0);
+    s.omarchy = Some(Palette::from_toml("accent = \"#3b6ea5\"\nbackground = \"#f4f1ea\"\nforeground = \"#2b2a27\"", 0.0));
 }

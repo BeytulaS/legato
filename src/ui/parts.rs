@@ -21,7 +21,7 @@ pub const FIGURE: TextStyle = TextStyle::new(11.5, 450.0).lh(16.0).mono().featur
 
 /// A square of artwork, or a quiet placeholder until it arrives.
 pub fn art(s: &App, url: &Option<String>, size: f32, radius: f32) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let tile = col().size(size, size).radius(radius).fill(p.raised);
     match url.as_deref().and_then(|u| s.art.pixels(u)) {
         Some(pixels) => tile.pixels_fit(pixels, SurfaceFit::Fill),
@@ -42,7 +42,7 @@ pub fn equalizer(s: &App, playing: bool, color: Color) -> El {
 }
 
 pub fn icon_button(s: &App, key: &'static str, label: &str, glyph: &'static Icon, size: f32, color: Color) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().key(key).label(label.to_string()).help(label).role("button").size(size + 16.0, size + 16.0).center()
         .radius(p.r(8.0)).hover(p.text.alpha(0.08)).cursor(Cursor::Pointer)
         .child(icon(glyph, size).color(color))
@@ -50,7 +50,7 @@ pub fn icon_button(s: &App, key: &'static str, label: &str, glyph: &'static Icon
 
 /// A filled button with a label, for the one main action on a page.
 pub fn button(s: &App, key: &'static str, label: &str, glyph: Option<&'static Icon>, primary: bool) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let (fill, ink) = if primary { (p.accent, p.on_accent) } else { (p.text.alpha(0.09), p.text) };
     let mut b = row().key(key).role("button").h(36.0).px(16.0).gap(8.0).center_y().radius(p.r(18.0)).fill(fill)
         .cursor(Cursor::Pointer).press_scale(0.97);
@@ -91,7 +91,7 @@ pub fn tooltip(p: &Palette) -> HelpLook {
 
 /// A small button in a row that shows while the row is hovered.
 fn row_button(s: &App, label: &str, glyph: &'static Icon) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().size(HEART, 30.0).center().radius(p.r(8.0)).hover(p.text.alpha(0.08)).cursor(Cursor::Pointer)
         .label(label.to_string()).help(label).role("button").group_opacity(0.0, 1.0)
         .child(icon(glyph, 15.0).color(p.dim))
@@ -101,7 +101,7 @@ fn row_button(s: &App, label: &str, glyph: &'static Icon) -> El {
 /// button beside it adds it to a playlist. On a playlist the account owns, a handle drags it
 /// to another place and a cross takes it out.
 pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let current = match source {
         Source::Queue => s.queue.current == Some(index),
         _ => is_current(s, track),
@@ -172,7 +172,7 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
 
 /// The handle a playlist's row is dragged by to a new place.
 fn grip(s: &App, index: usize) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().key(format!("grip-{index}")).w(GRIP).h(52.0).center().cursor(Cursor::Grab).label("Move".to_string()).help("Drag to move")
         .group_opacity(0.35, 1.0)
         .child(icon(&icons::GRIP, 15.0).color(p.dim))
@@ -228,7 +228,7 @@ pub const CARD: f32 = 164.0;
 
 /// An album, playlist or artist as a tile that opens its page.
 pub fn card(s: &App, key: String, item: &Item) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let round = if item.kind == Kind::Artist { CARD / 2.0 } else { p.r(8.0) };
     let open = item.clone();
     // Liked songs has no cover of its own, so it gets one in the theme's accent.
@@ -244,7 +244,7 @@ pub fn card(s: &App, key: String, item: &Item) -> El {
 
 /// A cover with two lines under it, for a card to give a press to.
 pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: &str) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().key(key).w(CARD + 16.0).padding(8.0).gap(10.0).radius(p.r(12.0)).hover(p.text.alpha(0.05)).cursor(Cursor::Pointer)
         .press_scale(0.98)
         .child(cover.shadow(10.0, 28.0, Color::BLACK.alpha(0.28)))
@@ -255,7 +255,7 @@ pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: &str) 
 
 /// A section's title.
 pub fn heading(s: &App, title: &str) -> El {
-    text(title.to_string()).font(H2).color(s.pal.text).px(8.0)
+    text(title.to_string()).font(H2).color(s.pal().text).px(8.0)
 }
 
 pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
@@ -270,7 +270,7 @@ pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
 
 /// A thin bar that fills to `fraction` and reports where it is pressed or dragged, 0 to 1.
 pub fn slider(s: &App, key: &'static str, label: &str, fraction: f64, on_change: fn(&mut App, f64, rune::Phase)) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let fraction = fraction.clamp(0.0, 1.0) as f32;
     let knob = el().size(12.0, 12.0).radius(6.0).fill(p.text).ml(-6.0).shadow(1.0, 4.0, Color::BLACK.alpha(0.4));
     row().key(key).role("slider").label(label.to_string()).h(18.0).center_y().cursor(Cursor::Pointer)
@@ -285,7 +285,7 @@ pub fn slider(s: &App, key: &'static str, label: &str, fraction: f64, on_change:
 }
 
 pub fn message(s: &App, title: &str, detail: &str) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().w_full().grow(1.0).center().gap(6.0).padding(40.0).pt(40.0 + super::pages::TOP)
         .child(icon(&icons::NOTE, 28.0).color(p.accent.alpha(0.7)).mb(8.0))
         .child(text(title.to_string()).font(H2).color(p.dim))

@@ -16,7 +16,7 @@ pub fn view(s: &App) -> El {
 }
 
 fn now_playing(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let side = row().key("now-playing").w_frac(0.28).min_w(200.0).gap(12.0).center_y();
     let Some(track) = s.queue.current() else {
         return side.child(text("Nothing playing").font(SMALL).color(p.faint));
@@ -47,7 +47,7 @@ fn now_playing(s: &App) -> El {
 }
 
 fn transport(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let active = s.queue.current().is_some();
     let ink = if active { p.text } else { p.faint };
     let (repeat_glyph, repeat_ink, repeat_help) = match s.queue.repeat {
@@ -91,7 +91,7 @@ fn transport(s: &App) -> El {
 }
 
 fn extras(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     row().key("extras").w_frac(0.28).min_w(200.0).gap(4.0).center_y().justify_end()
         .child(icon_button(s, "lyrics-button", "Now playing and lyrics", &icons::LYRICS, 16.0, if s.show_now { p.accent } else { p.dim }).help_keys(["F"]).help_above()
             .on_press(|s: &mut App| s.toggle_now()))

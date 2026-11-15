@@ -49,7 +49,7 @@ fn main() {
     // Matches the .desktop file, so the launcher and Hyprland rules know the window.
     rune::set_app_id("legato");
     settings::move_old_config();
-    // Drop the state on quit, which is what stops mpv and removes its socket.
+    // Drop the state on quit, which is what stops mpv.
     rune::orderly_exit();
     rune::run(AppSpec::<App> {
         min_size: Some((820.0, 520.0)),

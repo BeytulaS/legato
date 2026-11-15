@@ -21,7 +21,7 @@ const GAP: f32 = 6.0;
 /// A pane of tinted glass over the ambient wash: the page and the queue sit on these. The
 /// rim is lit from above, as glass catches light on its top edge.
 fn sheet(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).fill(p.bg.alpha(0.7))
         .gradient(p.text.alpha(0.03), rune::Color::TRANSPARENT)
         .border_gradient(1.0, p.text.alpha(0.13), p.text.alpha(0.03))
@@ -31,7 +31,7 @@ fn sheet(s: &App) -> El {
 /// What the glass sits on: the playing song's cover, blurred into a wash across the whole
 /// window, or a soft glow of the theme's accent while nothing plays.
 fn ambient(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let wash = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let thumb = s.queue.current().and_then(|t| t.thumb.as_deref());
     match thumb.and_then(|u| Some((s.art.pixels(u)?, s.art.brightness(u)))) {
@@ -51,7 +51,8 @@ fn ambient(s: &App) -> El {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let p = &s.pal;
+    s.settle_palette(cx.system_dark(), cx.accent());
+    let p = &s.pal();
     cx.help_look(parts::tooltip(p));
     if s.zen {
         let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(zen::view(s, cx));
@@ -65,7 +66,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // The view shows the queue as a tab of its own.
         body = body.child(now::view(s, cx));
     } else {
-        body = body.child(sidebar(s)).child(sheet(s).grow(1.0).min_w(0.0).child(pages::main(s)));
+        body = body.child(sidebar(s, cx)).child(sheet(s).grow(1.0).min_w(0.0).child(pages::main(s)));
         if s.show_queue {
             body = body.child(queue(s));
         }
@@ -93,8 +94,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     root
 }
 
+/// Room at the top for the macOS window buttons, which Rune draws over the content: nothing on
+/// Linux or in full screen, where `titlebar_inset` is 0.
+fn traffic_lights(cx: &Cx<App>) -> f32 {
+    if cx.titlebar_inset() > 0.0 { 20.0 } else { 0.0 }
+}
+
 fn nav_row(s: &App, key: &'static str, label: &str, glyph: &'static rune::Icon, on: bool) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     row().key(key).h(36.0).px(10.0).gap(12.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
         .fill(if on { p.text.alpha(0.09) } else { rune::Color::TRANSPARENT })
         .hover(p.text.alpha(0.06))
@@ -102,8 +109,8 @@ fn nav_row(s: &App, key: &'static str, label: &str, glyph: &'static rune::Icon, 
         .child(text(label.to_string()).font(BODY).color(if on { p.text } else { p.dim }))
 }
 
-fn sidebar(s: &App) -> El {
-    let p = &s.pal;
+fn sidebar(s: &App, cx: &Cx<App>) -> El {
+    let p = &s.pal();
     let liked = Route::Collection(Kind::Playlist, LIKED.into());
     let mut nav = col().gap(2.0)
         .child(nav_row(s, "nav-home", "Home", &icons::HOME, s.route == Route::Home)
@@ -146,7 +153,7 @@ fn sidebar(s: &App) -> El {
 
     let mark = col().size(26.0, 26.0).radius(p.r(7.0)).center().fill(p.accent)
         .child(icon(&icons::LEGATO, 17.0).color(p.on_accent));
-    let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0).gap(16.0)
+    let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0 + traffic_lights(cx)).gap(16.0)
         .child(row().h(40.0).px(8.0).gap(10.0).center_y()
             .child(mark)
             .child(text("Legato").font(H2).color(p.text)))
@@ -162,7 +169,7 @@ fn sidebar(s: &App) -> El {
 }
 
 fn queue(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let count = s.queue.tracks.len();
     let body = if count == 0 {
         col().grow(1.0).center().child(text("Nothing queued").font(BODY).color(p.faint))
@@ -204,7 +211,7 @@ fn overlay(key: &'static str, card: El, close: fn(&mut App)) -> El {
 }
 
 fn card(s: &App, key: &'static str) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     col().key(key).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised.alpha(0.72))
         .backdrop_blur(30.0).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
         .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
@@ -213,7 +220,7 @@ fn card(s: &App, key: &'static str) -> El {
 }
 
 fn confirm_sign_out(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let card = card(s, "sign-out-card").w(420.0)
         .child(text("Sign out?").font(H2).color(p.text))
         .child(text("Legato forgets the cookie it signed in with. To sign in again you'll copy a new one from your browser.")
@@ -228,7 +235,7 @@ fn confirm_sign_out(s: &App) -> El {
 
 /// Picks one of the account's playlists for a song, or names a new one to make with it.
 fn add_sheet(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let Some(track) = &s.adding else { return el() };
     let mut list = col().gap(2.0);
     let own: Vec<&crate::model::Item> = s.library.ready().map_or(Vec::new(), |l| l.own_playlists().collect());
@@ -271,7 +278,7 @@ fn add_sheet(s: &App) -> El {
 }
 
 fn help(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let mut list = col().gap(10.0);
     for (keys, what) in KEYS {
         list = list.child(row().gap(16.0).center_y()

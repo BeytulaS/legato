@@ -1,16 +1,69 @@
 #!/bin/bash
-# Builds Legato and installs it for this user, so it shows up in the app launcher.
+# Builds Legato and installs it for this user, so it shows up in the app launcher (Linux) or in
+# ~/Applications (macOS).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ "$(uname)" == Darwin ]]; then
+  add="brew install mpv yt-dlp"
+else
+  add="omarchy-pkg-add mpv yt-dlp"
+fi
 for tool in mpv yt-dlp; do
-  command -v "$tool" >/dev/null || { echo "Legato needs $tool: omarchy-pkg-add mpv yt-dlp" >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Legato needs $tool: $add" >&2; exit 1; }
 done
 
 cargo build --release
-install -Dm755 target/release/legato "$HOME/.local/bin/legato"
-install -Dm644 pkg/legato.desktop "$HOME/.local/share/applications/legato.desktop"
-install -Dm644 pkg/legato.svg "$HOME/.local/share/icons/hicolor/scalable/apps/legato.svg"
+
+# BSD install has no -D, so make each folder first.
+put() { mkdir -p "$(dirname "$3")" && install -m "$1" "$2" "$3"; }
+
+put 755 target/release/legato "$HOME/.local/bin/legato"
+
+if [[ "$(uname)" == Darwin ]]; then
+  app="$HOME/Applications/Legato.app"
+  rm -rf "$app"
+  put 755 target/release/legato "$app/Contents/MacOS/legato"
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  cat > "$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Legato</string>
+  <key>CFBundleDisplayName</key><string>Legato</string>
+  <key>CFBundleIdentifier</key><string>dev.legato.Legato</string>
+  <key>CFBundleExecutable</key><string>legato</string>
+  <key>CFBundleIconFile</key><string>legato</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+  # The icon: Quick Look draws the SVG at full size (sips would draw it at 64px and blur it), and
+  # it is scaled down to each size an .icns holds.
+  icons=$(mktemp -d)
+  mkdir "$icons/legato.iconset"
+  qlmanage -t -s 1024 -o "$icons" pkg/legato.svg >/dev/null 2>&1 || true
+  if [[ -f "$icons/legato.svg.png" ]]; then
+    for size in 16 32 128 256 512; do
+      sips -z $size $size "$icons/legato.svg.png" --out "$icons/legato.iconset/icon_${size}x${size}.png" >/dev/null
+      sips -z $((size * 2)) $((size * 2)) "$icons/legato.svg.png" --out "$icons/legato.iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    mkdir -p "$app/Contents/Resources"
+    iconutil -c icns "$icons/legato.iconset" -o "$app/Contents/Resources/legato.icns"
+  fi
+  rm -rf "$icons"
+  echo "Installed Legato to ~/Applications and ~/.local/bin. Open it from Launchpad or run: legato"
+  exit 0
+fi
+
+put 644 pkg/legato.desktop "$HOME/.local/share/applications/legato.desktop"
+put 644 pkg/legato.svg "$HOME/.local/share/icons/hicolor/scalable/apps/legato.svg"
 # Legato was installed as ytm and then groove before it had this name; take old copies out of
 # the launcher.
 for old in ytm groove; do

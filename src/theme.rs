@@ -1,4 +1,5 @@
 //! The Omarchy theme: colours from `colors.toml`, corner rounding from Hyprland, followed live.
+//! Without Omarchy, a neutral light or dark palette that follows the system's appearance.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,9 +29,15 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Omarchy's default look, for a machine without Omarchy and for headless renders.
-    pub fn fallback() -> Palette {
-        Palette::from_toml(FALLBACK, 8.0)
+    /// The look on a machine without Omarchy: near black or near white to match the system's
+    /// appearance, with the system's accent colour.
+    pub fn system(dark: bool, accent: Color) -> Palette {
+        let mut p = Palette::from_toml(if dark { DARK } else { LIGHT }, 8.0);
+        p.accent = accent;
+        p.on_accent = ink_on(accent);
+        // Mixed from text and background, the faintest text is too pale to read on white.
+        p.faint = if dark { rgb(0x73, 0x73, 0x73) } else { rgb(0x8a, 0x8a, 0x8a) };
+        p
     }
 
     pub fn from_toml(src: &str, rounding: f32) -> Palette {
@@ -51,7 +58,7 @@ impl Palette {
             dim: get("dark_foreground").unwrap_or(text.mix(bg, 0.35)),
             faint: text.mix(bg, 0.55),
             accent,
-            on_accent: if accent.luminance() > 0.35 { rgb(0x14, 0x14, 0x14) } else { Color::WHITE },
+            on_accent: ink_on(accent),
             red: get("red").unwrap_or(rgb(0xea, 0x69, 0x62)),
             rounding,
         }
@@ -63,14 +70,26 @@ impl Palette {
     }
 }
 
-const FALLBACK: &str = r##"
-accent = "#7daea3"
-background = "#282828"
-dark_background = "#1e1e1e"
-lighter_background = "#3c3836"
-foreground = "#ebdbb2"
-dark_foreground = "#a89984"
-red = "#ea6962"
+fn ink_on(accent: Color) -> Color {
+    if accent.luminance() > 0.35 { rgb(0x14, 0x14, 0x14) } else { Color::WHITE }
+}
+
+const DARK: &str = r##"
+background = "#141414"
+dark_background = "#050505"
+lighter_background = "#242424"
+foreground = "#fafafa"
+dark_foreground = "#a3a3a3"
+red = "#ff453a"
+"##;
+
+const LIGHT: &str = r##"
+background = "#ffffff"
+dark_background = "#f2f2f2"
+lighter_background = "#ebebeb"
+foreground = "#0a0a0a"
+dark_foreground = "#5c5c5c"
+red = "#e0352b"
 "##;
 
 /// Rune's colours are linear light; themes write sRGB.
@@ -101,11 +120,10 @@ fn rounding() -> f32 {
     text.lines().find_map(|l| l.trim().strip_prefix("int:")?.trim().parse().ok()).unwrap_or(0.0)
 }
 
-pub fn load() -> Palette {
-    match colors_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        Some(src) => Palette::from_toml(&src, rounding()),
-        None => Palette::fallback(),
-    }
+/// The Omarchy theme, or `None` without one.
+pub fn load() -> Option<Palette> {
+    let src = std::fs::read_to_string(colors_path()?).ok()?;
+    Some(Palette::from_toml(&src, rounding()))
 }
 
 /// Sends a palette each time the theme on disk changes. A theme switch swaps symlinks and whole
@@ -145,6 +163,13 @@ mod tests {
         assert_eq!(p.accent, rgb(255, 0, 0));
         assert_eq!(p.on_accent, Color::WHITE);
         assert_eq!(p.r(8.0), 8.0);
+    }
+
+    #[test]
+    fn the_system_palettes_are_near_black_and_near_white() {
+        let (dark, light) = (Palette::system(true, Color::WHITE), Palette::system(false, Color::WHITE));
+        assert!(dark.bg.luminance() < 0.01 && dark.text.luminance() > 0.9);
+        assert!(light.bg.luminance() > 0.99 && light.text.luminance() < 0.01);
     }
 
     #[test]

@@ -17,8 +17,10 @@ const BAR_GAP: f32 = 5.0;
 const BARS_H: f32 = 72.0;
 
 pub fn view(s: &App, cx: &Cx<App>) -> El {
-    let p = &s.pal;
-    let page = col().key("zen").w_full().grow(1.0).min_h(0.0).px(32.0).pt(16.0).pb(32.0);
+    let p = &s.pal();
+    // Under the macOS window buttons, the close button sits lower to clear them.
+    let top = if cx.titlebar_inset() > 0.0 { 24.0 } else { 16.0 };
+    let page = col().key("zen").w_full().grow(1.0).min_h(0.0).px(32.0).pt(top).pb(32.0);
     let close = icon_button(s, "zen-close", "Leave zen", &icons::DOWN, 22.0, p.faint).help_keys(["Z"]).on_press(|s: &mut App| s.set_zen(false));
     let page = page.child(row().w_full().child(close.ml(-8.0).opacity(0.6)));
     let Some(track) = s.queue.current() else {
@@ -38,7 +40,7 @@ pub fn view(s: &App, cx: &Cx<App>) -> El {
 
 /// The cover, its glow and size swelling a little with the bass.
 fn cover(s: &App, track: &crate::model::Track, side: f32, bass: f32) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let large = track.thumb.as_deref().map(crate::api::large);
     let pixels = large.as_deref().and_then(|u| s.art.pixels(u)).or_else(|| track.thumb.as_deref().and_then(|u| s.art.pixels(u)));
     let tile = col().key("zen-cover").size(side, side).radius(p.r(16.0)).fill(p.raised)
@@ -52,7 +54,7 @@ fn cover(s: &App, track: &crate::model::Track, side: f32, bass: f32) -> El {
 
 /// The bars, mirrored about the middle.
 fn bars(s: &App) -> El {
-    let p = &s.pal;
+    let p = &s.pal();
     let heights: Vec<f32> = (0..BARS).map(|i| along(&s.meter.shown, i as f32 / (BARS - 1) as f32)).collect();
     let mut strip = row().key("zen-bars").h(BARS_H).gap(BAR_GAP).center_y();
     for &v in heights.iter().rev().chain(heights.iter()) {

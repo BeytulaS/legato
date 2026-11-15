@@ -1,6 +1,7 @@
 //! The app's state and everything that changes it: navigation, the queue, playback, and the
 //! replies that arrive from the API worker and from mpv.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::Receiver;
@@ -103,7 +104,12 @@ pub struct Services {
 }
 
 pub struct App {
-    pub pal: Palette,
+    /// The Omarchy theme, followed live; `None` without Omarchy.
+    pub omarchy: Option<Palette>,
+    /// What the interface draws with: `omarchy`, or the system palette for the window's light or
+    /// dark appearance. Only the view knows that appearance, so `ui::view` sets this before
+    /// anything reads it, and a change of appearance re-runs the view.
+    pal: Cell<Palette>,
     pub route: Route,
     pub back: Vec<Route>,
     pub query: TextEdit,
@@ -164,9 +170,19 @@ pub struct App {
 const NOTICE: Duration = Duration::from_secs(6);
 
 impl App {
+    pub fn pal(&self) -> Palette {
+        self.pal.get()
+    }
+
+    /// Picks the palette for this render; see `pal`.
+    pub fn settle_palette(&self, system_dark: bool, system_accent: rune::Color) {
+        self.pal.set(self.omarchy.unwrap_or_else(|| Palette::system(system_dark, system_accent)));
+    }
+
     pub fn new() -> App {
         App {
-            pal: crate::theme::load(),
+            omarchy: crate::theme::load(),
+            pal: Cell::new(Palette::system(true, rune::Color::WHITE)),
             route: Route::Home,
             back: Vec::new(),
             query: TextEdit::new(""),
@@ -930,8 +946,8 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
     replies.into_iter().for_each(|r| s.on_reply(r));
     events.into_iter().for_each(|e| s.on_player(e));
     controls.into_iter().for_each(|c| s.on_control(c));
-    if let Some(palette) = palette.filter(|p| *p != s.pal) {
-        s.pal = palette;
+    if let Some(palette) = palette.filter(|p| s.omarchy != Some(*p)) {
+        s.omarchy = Some(palette);
         changed = true;
     }
     // Keep the line being sung in the middle of the lyrics as the song plays.
@@ -1065,8 +1081,22 @@ mod tests {
 
     fn app() -> App {
         let mut s = App::new();
-        s.pal = Palette::fallback();
+        s.omarchy = None;
         s
+    }
+
+    #[test]
+    fn follows_the_system_appearance_unless_omarchy_has_a_theme() {
+        let mut s = app();
+        let accent = rune::Color::WHITE;
+        s.settle_palette(true, accent);
+        assert_eq!(s.pal(), Palette::system(true, accent));
+        s.settle_palette(false, accent);
+        assert_eq!(s.pal(), Palette::system(false, accent));
+        let omarchy = Palette::from_toml("background = \"#282828\"", 8.0);
+        s.omarchy = Some(omarchy);
+        s.settle_palette(false, accent);
+        assert_eq!(s.pal(), omarchy);
     }
 
     fn shelf(title: &str) -> Shelf {
