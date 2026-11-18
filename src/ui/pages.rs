@@ -35,11 +35,15 @@ fn glow(s: &App) -> Option<El> {
         Route::Artist(_) => s.artist.ready()?.thumb.as_ref(),
         _ => None,
     }?;
-    let pixels = s.art.pixels(thumb)?;
+    let blurred = s.art.blurred(thumb)?;
     let strength = crate::art::wash(s.art.brightness(thumb), 0.05, 0.6);
-    // No clip and no fade: the blur feathers the wash's own edges into the glass, so it ends
-    // without a seam whatever shows through the sheet below it.
-    Some(el().key("glow").absolute(-120.0, -320.0).size(1800.0, 680.0).pixels_fit(pixels, SurfaceFit::Fill).blur(72.0).opacity(strength))
+    // The cover is blurred already (`Art::blurred`), which leaves the wash's own edges sharp, so
+    // its right and bottom fade out over `FEATHER` points and it ends in the glass without a seam.
+    // The other two edges lie outside the sheet.
+    const FEATHER: f32 = 260.0;
+    Some(el().key("glow").absolute(-120.0, -320.0).size(1800.0 + FEATHER / 2.0, 680.0 + FEATHER / 2.0)
+        .clip_fade(0.0, 0.0, FEATHER, FEATHER)
+        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(blurred, SurfaceFit::Fill).opacity(strength)))
 }
 
 fn top_bar(s: &App) -> El {

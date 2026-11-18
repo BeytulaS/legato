@@ -65,7 +65,8 @@ pub enum Reply {
     Created { name: String, id: Res<String> },
     /// A removal or a move on this playlist.
     Edited { playlist: String, done: Res<()> },
-    Art(String, Option<Vec<u8>>, Option<f32>),
+    /// A cover's bytes, and what the washes of colour take from them.
+    Art(String, Option<Vec<u8>>, Option<crate::art::Measured>),
     /// None when no one has the words to it.
     Lyrics(String, Res<Option<Lyrics>>),
 }
@@ -275,8 +276,8 @@ impl Worker {
             }
             Request::Art(url) => {
                 let bytes = self.fetch(&url).await;
-                let brightness = bytes.as_deref().and_then(crate::art::brightness);
-                Reply::Art(url, bytes, brightness)
+                let measured = bytes.as_deref().and_then(crate::art::measure);
+                Reply::Art(url, bytes, measured)
             }
         };
         self.reply(reply);

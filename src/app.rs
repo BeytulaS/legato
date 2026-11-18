@@ -853,7 +853,7 @@ impl App {
                     Err(e) => Load::Failed(e),
                 });
             }
-            Reply::Art(url, bytes, brightness) => self.art.land(&url, bytes, brightness),
+            Reply::Art(url, bytes, measured) => self.art.land(&url, bytes, measured),
         }
     }
 

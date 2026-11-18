@@ -34,16 +34,20 @@ fn ambient(s: &App) -> El {
     let p = &s.pal();
     let wash = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let thumb = s.queue.current().and_then(|t| t.thumb.as_deref());
-    match thumb.and_then(|u| Some((s.art.pixels(u)?, s.art.brightness(u)))) {
-        Some((pixels, brightness)) => {
+    match thumb.and_then(|u| Some((s.art.blurred(u)?, s.art.brightness(u)))) {
+        Some((blurred, brightness)) => {
             let dark = p.bg.luminance() < p.text.luminance();
             // The now-playing view sits straight on the wash, so it takes a little more colour.
             let target = if s.show_now || s.zen { 0.04 } else { 0.025 };
             let strength = if dark { crate::art::wash(brightness, target, 0.6) } else { 0.25 };
+            // The window's own ground comes back through the colour, more of it in light themes,
+            // where faint text would sink into the cover. It is the cover's opacity that holds
+            // it back: a veil of the ground drawn over the wash comes to the same colours and
+            // costs the GPU a second pass over the whole window.
+            let ground = if dark { 0.35 } else { 0.55 };
+            // The cover is blurred already (`Art::blurred`), so this is one picture to draw.
             wash.child(el().pin(Some(-200.0), Some(-200.0), Some(-200.0), Some(-200.0))
-                    .pixels_fit(pixels, SurfaceFit::Fill).blur(90.0).opacity(strength))
-                // Light themes need more of their own ground back, or faint text sinks into the colour.
-                .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(p.panel.alpha(if dark { 0.35 } else { 0.55 })))
+                .pixels_fit(blurred, SurfaceFit::Fill).opacity(strength * (1.0 - ground)))
         }
         None => wash
             .radial_gradient([0.1, 0.0], [900.0, 700.0], [(0.0, p.accent.alpha(0.16)), (1.0, p.accent.alpha(0.0))]),
