@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, col, row, text};
 
 use super::pages::scroll_page;
-use super::parts::{CARD, SMALL, STRONG, art, card, card_frame, equalizer, heading, is_current, message};
+use super::parts::{CARD, Effects, SMALL, STRONG, art, card, card_frame, equalizer, heading, is_current, message};
 use crate::app::{App, Load, Playback, Source};
 use crate::model::{Shelf, Tile, Track};
 
@@ -62,7 +62,7 @@ fn chips(s: &App) -> Option<El> {
             .child(text(chip.title.clone()).font(STRONG).color(ink))
             .on_press(move |s: &mut App| s.choose_chip(&params)));
     }
-    Some(row().key("chips").w_full().mt(16.0).scroll_x().scroll_edge_fade(24.0).child(strip))
+    Some(row().key("chips").w_full().mt(16.0).scroll_x().edge_fade(s, 24.0).child(strip))
 }
 
 /// A strip of covers that scrolls sideways.
@@ -82,7 +82,7 @@ fn covers(s: &App, n: usize, title: &str, tiles: &[Tile]) -> El {
     }
     col().w_full().gap(10.0)
         .child(heading(s, title))
-        .child(row().key(format!("home-shelf-{n}")).w_full().scroll_x().scroll_edge_fade(24.0).child(strip))
+        .child(row().key(format!("home-shelf-{n}")).w_full().scroll_x().edge_fade(s, 24.0).child(strip))
 }
 
 /// Songs in columns of four that scroll sideways. A song plays with the rest of its shelf
@@ -98,7 +98,7 @@ fn songs(s: &App, n: usize, title: &str, tracks: &[Track]) -> El {
     }
     col().w_full().gap(10.0)
         .child(heading(s, title))
-        .child(row().key(format!("home-shelf-{n}")).w_full().scroll_x().scroll_edge_fade(24.0).child(columns))
+        .child(row().key(format!("home-shelf-{n}")).w_full().scroll_x().edge_fade(s, 24.0).child(columns))
 }
 
 fn pick(s: &App, n: usize, i: usize, track: &Track) -> El {

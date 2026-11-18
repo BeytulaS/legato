@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use super::icons;
-use super::parts::{BODY, CAPS, GRIP, H1, HEART, LEAD, SMALL, TIME, art, button, editable, heading, icon_button, message, shelf, track_list, track_row};
+use super::parts::{BODY, CAPS, Effects, GRIP, H1, HEART, LEAD, SMALL, TIME, art, button, editable, heading, icon_button, message, shelf, track_list, track_row};
 use crate::app::{App, Load, Route, Source};
 use crate::model::{Item, Kind, LIKED};
 
@@ -14,7 +14,8 @@ pub fn main(s: &App) -> El {
         Route::Library => library(s),
         Route::Collection(..) => collection(s),
         Route::Artist(_) => artist(s),
-        Route::SignIn => sign_in(s), 
+        Route::SignIn => sign_in(s),
+        Route::Settings => super::settings::view(s),
     };
     let mut main = col().key("main").grow(1.0).min_w(0.0).h_full();
     if let Some(glow) = glow(s) {
@@ -30,6 +31,9 @@ pub const TOP: f32 = 64.0;
 /// The cover of the open album, playlist or artist, blurred into a wash of its colours behind
 /// the top of the page, so each page takes on the look of its music.
 fn glow(s: &App) -> Option<El> {
+    if !s.settings.wash {
+        return None;
+    }
     let thumb = match &s.route {
         Route::Collection(..) => s.collection.ready()?.thumb.as_ref(),
         Route::Artist(_) => s.artist.ready()?.thumb.as_ref(),
@@ -59,10 +63,11 @@ fn top_bar(s: &App) -> El {
         icon_button(s, "back", "Back", &icons::BACK, 20.0, p.dim).help_keys(["Backspace"]).on_press(|s: &mut App| s.go_back())
     };
     // The bar's blur paints its own box, not the sheet's, so it takes the sheet's top corners
-    // and sits a point inside its rim, which stays visible round the top.
+    // and sits a point inside its rim, which stays visible round the top. With glass off it is
+    // the sheet's own colour, and the page goes under it unseen.
     let corner = (p.r(12.0) - 1.0).max(0.0);
     row().key("top-bar").pin(Some(1.0), Some(1.0), Some(1.0), None).h(TOP - 1.0).px(17.0).gap(8.0).center_y()
-        .corners([corner, corner, 0.0, 0.0]).backdrop_blur(24.0).fill(p.bg.alpha(0.12)).border_sides([0.0, 0.0, 1.0, 0.0], p.text.alpha(0.06))
+        .corners([corner, corner, 0.0, 0.0]).frost(s, 24.0, p.bg.alpha(0.12), p.bg).border_sides([0.0, 0.0, 1.0, 0.0], p.text.alpha(0.06))
         .child(back)
         .child(row().key("search-box").h(40.0).px(14.0).gap(10.0).center_y().grow(1.0).max_w(520.0)
             .radius(p.r(12.0)).fill(p.text.alpha(0.06)).border_gradient(1.0, p.text.alpha(0.14), p.text.alpha(0.05))
@@ -146,7 +151,7 @@ fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, s
                 }));
     }
     row().w_full().gap(28.0).px(8.0).pt(12.0).pb(26.0).items_end()
-        .child(art(s, thumb, SIZE, if round { SIZE / 2.0 } else { p.r(12.0) }).shadow(18.0, 56.0, Color::BLACK.alpha(0.45)))
+        .child(art(s, thumb, SIZE, if round { SIZE / 2.0 } else { p.r(12.0) }).shade(s, 18.0, 56.0, Color::BLACK.alpha(0.45)))
         .child(col().grow(1.0).min_w(0.0).gap(8.0)
             .child(text(kind.to_string()).font(CAPS).color(p.accent))
             .child(text(title.to_string()).font(H1).color(p.text).max_lines(2))

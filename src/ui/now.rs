@@ -5,7 +5,7 @@ use rune::tok::TextStyle;
 use rune::{Color, Cursor, Cx, El, ScrollSpec, SurfaceFit, col, icon, row, spacer, text};
 
 use super::icons;
-use super::parts::{BODY, CAPS, H2, STRONG, icon_button, track_list};
+use super::parts::{BODY, CAPS, Effects, H2, STRONG, icon_button, track_list};
 use crate::app::{App, Load, Source};
 use crate::lyrics::Lyrics;
 use crate::model::Track;
@@ -53,7 +53,7 @@ fn cover(s: &App, track: &Track, side: f32) -> El {
     let p = &s.pal();
     let large = track.thumb.as_deref().map(crate::api::large);
     let pixels = large.as_deref().and_then(|u| s.art.pixels(u)).or_else(|| track.thumb.as_deref().and_then(|u| s.art.pixels(u)));
-    let tile = col().size(side, side).radius(p.r(14.0)).fill(p.raised).shadow(24.0, 72.0, Color::BLACK.alpha(0.5));
+    let tile = col().size(side, side).radius(p.r(14.0)).fill(p.raised).shade(s, 24.0, 72.0, Color::BLACK.alpha(0.5));
     match pixels {
         Some(pixels) => tile.pixels_fit(pixels, SurfaceFit::Fill),
         None => tile.center().child(icon(&icons::NOTE, 64.0).color(p.faint.alpha(0.6))),
@@ -101,7 +101,8 @@ fn lyrics(s: &App, cx: &Cx<App>, track: &Track) -> El {
     match s.lyrics.get(&track.id) {
         None | Some(Load::Idle | Load::Loading) => quiet("Finding the words…", ""),
         Some(Load::Failed(e)) => quiet("Couldn't get the lyrics", e),
-        Some(Load::Ready(None)) => quiet("No lyrics for this one", "Neither LRCLIB nor YouTube Music has the words to it."),
+        Some(Load::Ready(None)) if s.settings.timed_lyrics => quiet("No lyrics for this one", "Neither LRCLIB nor YouTube Music has the words to it."),
+        Some(Load::Ready(None)) => quiet("No lyrics for this one", "YouTube Music doesn't have the words to it, and timed lyrics are turned off in the settings."),
         Some(Load::Ready(Some(l))) if l.lines.is_empty() => quiet("Instrumental", "No words to this one; just listen."),
         Some(Load::Ready(Some(l))) if !l.synced => untimed(s, l),
         Some(Load::Ready(Some(l))) => timed(s, cx, l),

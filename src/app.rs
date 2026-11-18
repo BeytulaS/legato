@@ -16,6 +16,7 @@ use crate::model::{Artist, Chip, Collection, Home, Item, Kind, LIKED, Library, S
 use crate::mpris::{Control, Mpris};
 use crate::player::{Event, Player};
 use crate::queue::Queue;
+use crate::settings::{Quality, Settings, Switch};
 use crate::theme::Palette;
 
 pub enum Load<T> {
@@ -56,6 +57,7 @@ pub enum Route {
     Collection(Kind, String),
     Artist(String),
     SignIn,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,6 +165,10 @@ pub struct App {
     pub cookie: TextEdit,
     pub signing_in: bool,
     pub notice: Option<(String, Instant)>,
+    /// The choices made on the settings page. A real window reads them from disk as it opens
+    /// (`main::setup`) and saves each change; tests and headless renders start from the defaults
+    /// and leave the file alone.
+    pub settings: Settings,
     pub art: Art,
     pub services: Option<Services>,
 }
@@ -227,6 +233,7 @@ impl App {
             cookie: TextEdit::new("").secure(),
             signing_in: false,
             notice: None,
+            settings: Settings::default(),
             art: Art::default(),
             services: None,
         }
@@ -314,7 +321,7 @@ impl App {
             }
             Route::Home => self.load_home(),
             Route::Library => self.load_library(),
-            Route::Search | Route::SignIn => {}
+            Route::Search | Route::SignIn | Route::Settings => {}
         }
         self.want_page();
     }
@@ -329,7 +336,7 @@ impl App {
             Route::Library => self.library.ready().map(Library::covers),
             Route::Collection(_, id) => self.collection.ready().filter(|c| c.id == *id).map(|c| vec![c.thumb.clone()]),
             Route::Artist(id) => self.artist.ready().filter(|a| a.id == *id).map(Artist::covers),
-            Route::SignIn => None,
+            Route::SignIn | Route::Settings => None,
         };
         self.want_art(&covers.unwrap_or_default());
     }
@@ -534,6 +541,53 @@ impl App {
         self.request(Request::SignOut);
     }
 
+    // Settings.
+
+    /// Turns one of the on-or-off settings the other way.
+    pub fn flip(&mut self, setting: Switch) {
+        let mut next = self.settings;
+        let on = setting(&mut next);
+        *on = !*on;
+        self.set_settings(next);
+    }
+
+    /// Turns every effect off, or all of them back on when none is on.
+    pub fn flip_effects(&mut self) {
+        let mut next = self.settings;
+        next.set_effects(!next.any_effect());
+        self.set_settings(next);
+    }
+
+    pub fn set_quality(&mut self, quality: Quality) {
+        self.set_settings(Settings { quality, ..self.settings });
+    }
+
+    /// Takes new settings, does what each change asks for now, and saves them.
+    fn set_settings(&mut self, next: Settings) {
+        let before = std::mem::replace(&mut self.settings, next);
+        if next == before {
+            return;
+        }
+        if next.bars != before.bars && self.zen {
+            self.measure(next.bars);
+        }
+        if next.timed_lyrics != before.timed_lyrics {
+            // What was found under the other choice is forgotten, so songs are looked up again.
+            self.lyrics.clear();
+            self.lyric_line = None;
+            self.lyric_jump = true;
+            if self.show_now || self.zen {
+                self.want_now();
+            }
+        }
+        if let Some(services) = &self.services {
+            if next.quality != before.quality {
+                services.player.set_quality(next.quality);
+            }
+            next.save();
+        }
+    }
+
     // Playback.
 
     /// Plays `source`'s list from `index`. A search result plays alone, with its radio queued
@@ -571,7 +625,7 @@ impl App {
             self.want_now();
         }
         // Like YouTube Music, keep going after the last queued track with what it would play next.
-        if self.queue.current.is_some_and(|i| i + 1 >= self.queue.tracks.len()) {
+        if self.settings.autoplay && self.queue.current.is_some_and(|i| i + 1 >= self.queue.tracks.len()) {
             self.request(Request::Radio(track.id.clone()));
         }
         if let Some(services) = &self.services {
@@ -600,10 +654,18 @@ impl App {
             return;
         }
         self.zen = on;
-        self.meter.reset();
         if on {
             self.want_now();
         }
+        if self.settings.bars {
+            self.measure(on);
+        }
+    }
+
+    /// Starts or stops mpv measuring the sound for zen's bars, which start from rest. It
+    /// measures only while zen is open with its bars turned on.
+    fn measure(&mut self, on: bool) {
+        self.meter.reset();
         if let Some(services) = &self.services {
             services.player.visualise(on);
         }
@@ -617,7 +679,7 @@ impl App {
         if !self.lyrics.contains_key(&track.id) {
             self.lyrics.insert(track.id.clone(), Load::Loading);
             let duration = if self.duration > 0.0 { self.duration } else { seconds(&track.duration) };
-            self.request(Request::Lyrics(track, duration));
+            self.request(Request::Lyrics(track, duration, self.settings.timed_lyrics));
         }
     }
 
@@ -971,7 +1033,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
             // A window lands at once any change no input caused, and the playback clock is no
             // input, so the glide has to be asked for: `animated`, not `motion`, which only
             // picks the spring of a change that would animate anyway.
-            if std::mem::take(&mut s.lyric_jump) {
+            if std::mem::take(&mut s.lyric_jump) || !s.settings.motion {
                 tx.instant();
             } else {
                 tx.animated();
@@ -981,7 +1043,7 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if s.zen {
+    if s.zen && s.settings.bars {
         let quiet = s.playback != Playback::Playing;
         if s.meter.step(Instant::now(), quiet) {
             // The bars follow the sound exactly; the meter does its own easing.
@@ -1011,6 +1073,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.set_zen(false);
         s.show_now = false;
         s.query.focused = true;
+        return true;
+    }
+    if ev.is_command(',') {
+        s.set_zen(false);
+        s.go(Route::Settings);
         return true;
     }
     if ev.is_command('q') {
@@ -1260,6 +1327,21 @@ mod tests {
         assert!(!s.art.holds("cover"), "nothing asked for it yet");
         s.go_back();
         assert!(s.art.holds("cover"));
+    }
+
+    #[test]
+    fn changing_where_lyrics_come_from_forgets_the_ones_found() {
+        let mut s = app();
+        s.queue.set(vec![track("1")], 0);
+        s.lyrics.insert("1".into(), Load::Ready(None));
+        s.flip(|x| &mut x.autoplay);
+        assert!(s.lyrics.contains_key("1"), "another setting leaves them");
+        s.flip(|x| &mut x.timed_lyrics);
+        assert!(!s.settings.timed_lyrics && s.lyrics.is_empty());
+        // With the view open, the song playing is looked up again at once.
+        s.show_now = true;
+        s.flip(|x| &mut x.timed_lyrics);
+        assert!(matches!(s.lyrics.get("1"), Some(Load::Loading)));
     }
 
     #[test]

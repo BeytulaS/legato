@@ -28,9 +28,10 @@ fn setup(s: &mut App, waker: Waker) {
         return;
     }
     let wake = move || waker();
+    s.settings = settings::Settings::load();
     s.services = Some(Services {
         api: api::Api::spawn(wake.clone()),
-        player: player::Player::spawn(s.volume, wake.clone()),
+        player: player::Player::spawn(s.volume, s.settings.quality, wake.clone()),
         theme: theme::watch(wake.clone()),
         mpris: mpris::Mpris::spawn(wake),
     });
@@ -70,6 +71,8 @@ fn main() {
             ("now-queue", fixtures::now_queue),
             ("zen", fixtures::zen),
             ("light", fixtures::light),
+            ("settings", fixtures::settings),
+            ("plain", fixtures::plain),
         ],
         setup: Some(setup),
         poll: Some(app::poll),

@@ -19,6 +19,31 @@ pub const SMALL: TextStyle = TextStyle::new(12.0, 450.0).lh(16.0);
 pub const CAPS: TextStyle = TextStyle::new(10.5, 600.0).lh(14.0).tracking(1.4).mono();
 pub const FIGURE: TextStyle = TextStyle::new(11.5, 450.0).lh(16.0).mono().features("'tnum' 1");
 
+/// The effects the settings page can turn off, each asked for through the settings so no view
+/// draws one the user has switched off.
+pub trait Effects {
+    /// A drop shadow, as [`El::shadow`].
+    fn shade(self, s: &App, y: f32, blur: f32, color: Color) -> Self;
+    /// Frosted glass: `clear` over a blur of what lies behind. With glass off, `solid` alone.
+    fn frost(self, s: &App, sigma: f32, clear: Color, solid: Color) -> Self;
+    /// A fade at the ends of a strip that scrolls sideways, as [`El::scroll_edge_fade`].
+    fn edge_fade(self, s: &App, width: f32) -> Self;
+}
+
+impl Effects for El {
+    fn shade(self, s: &App, y: f32, blur: f32, color: Color) -> El {
+        if s.settings.shadows { self.shadow(y, blur, color) } else { self }
+    }
+
+    fn frost(self, s: &App, sigma: f32, clear: Color, solid: Color) -> El {
+        if s.settings.glass { self.backdrop_blur(sigma).fill(clear) } else { self.fill(solid) }
+    }
+
+    fn edge_fade(self, s: &App, width: f32) -> El {
+        if s.settings.shadows { self.scroll_edge_fade(width) } else { self }
+    }
+}
+
 /// A square of artwork, or a quiet placeholder until it arrives.
 pub fn art(s: &App, url: &Option<String>, size: f32, radius: f32) -> El {
     let p = &s.pal();
@@ -30,12 +55,17 @@ pub fn art(s: &App, url: &Option<String>, size: f32, radius: f32) -> El {
 }
 
 /// Three bars that bounce while `playing`, in place of a number or over artwork. They move
-/// with the playback position, so they rest when the music does.
+/// with the playback position, so they rest when the music does. With motion off they stand
+/// still at three heights while it plays.
 pub fn equalizer(s: &App, playing: bool, color: Color) -> El {
     let t = s.position as f32 * 4.0;
     let mut bars = row().h(14.0).gap(2.0).items_end();
     for (i, phase) in [0.0f32, 2.1, 4.2].into_iter().enumerate() {
-        let level = if playing { 0.35 + 0.65 * ((t * (1.0 + i as f32 * 0.37) + phase).sin() * 0.5 + 0.5) } else { 0.3 };
+        let level = match playing {
+            true if s.settings.motion => 0.35 + 0.65 * ((t * (1.0 + i as f32 * 0.37) + phase).sin() * 0.5 + 0.5),
+            true => [0.55, 1.0, 0.75][i],
+            false => 0.3,
+        };
         bars = bars.child(el().w(3.0).h(14.0 * level).radius(1.5).fill(color));
     }
     bars
@@ -71,8 +101,9 @@ pub fn editable(s: &App, source: Source) -> bool {
 
 /// Tooltips in the theme's colours: a raised card like the app's sheets, its edge and corners
 /// theirs, with a shortcut's key as a quiet chip after the words.
-pub fn tooltip(p: &Palette) -> HelpLook {
+pub fn tooltip(p: &Palette, shadows: bool) -> HelpLook {
     let shadow = |y: f32, blur: f32, a: f32| Shadow { x: 0.0, y, blur, spread: 0.0, color: Color::BLACK.alpha(a), inset: false };
+    let shadows = if shadows { vec![shadow(2.0, 6.0, 0.18), shadow(8.0, 24.0, 0.28)] } else { Vec::new() };
     HelpLook::system(true)
         .fill(p.raised)
         .ink(p.text)
@@ -84,7 +115,7 @@ pub fn tooltip(p: &Palette) -> HelpLook {
         .delay(0.45)
         .skip_delay(0.6)
         .fade(0.14, 0.1, 0.96)
-        .shadows([shadow(2.0, 6.0, 0.18), shadow(8.0, 24.0, 0.28)])
+        .shadows(shadows)
         .keycaps(p.text.alpha(0.08), p.dim, FIGURE, false)
         .keycap_shape(18.0, 5.0, p.r(4.0), 3.0, 8.0)
 }
@@ -164,7 +195,7 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
         slot = slot.offset(0.0, s.drag_shift(index, PITCH));
         if dragged {
             // It follows the pointer exactly; on the drop it springs into its new place.
-            slot = slot.raise().offset_motion(Anim::INSTANT).shadow(10.0, 28.0, Color::BLACK.alpha(0.3));
+            slot = slot.raise().offset_motion(Anim::INSTANT).shade(s, 10.0, 28.0, Color::BLACK.alpha(0.3));
         }
     }
     slot
@@ -247,7 +278,7 @@ pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: &str) 
     let p = &s.pal();
     col().key(key).w(CARD + 16.0).padding(8.0).gap(10.0).radius(p.r(12.0)).hover(p.text.alpha(0.05)).cursor(Cursor::Pointer)
         .press_scale(0.98)
-        .child(cover.shadow(10.0, 28.0, Color::BLACK.alpha(0.28)))
+        .child(cover.shade(s, 10.0, 28.0, Color::BLACK.alpha(0.28)))
         .child(col().gap(2.0)
             .child(text(title.to_string()).font(STRONG).color(p.text).truncate())
             .child(text(subtitle.to_string()).font(SMALL).color(p.dim).truncate()))
@@ -272,7 +303,7 @@ pub fn shelf(s: &App, title: &str, key: &str, items: &[Item]) -> El {
 pub fn slider(s: &App, key: &'static str, label: &str, fraction: f64, on_change: fn(&mut App, f64, rune::Phase)) -> El {
     let p = &s.pal();
     let fraction = fraction.clamp(0.0, 1.0) as f32;
-    let knob = el().size(12.0, 12.0).radius(6.0).fill(p.text).ml(-6.0).shadow(1.0, 4.0, Color::BLACK.alpha(0.4));
+    let knob = el().size(12.0, 12.0).radius(6.0).fill(p.text).ml(-6.0).shade(s, 1.0, 4.0, Color::BLACK.alpha(0.4));
     row().key(key).role("slider").label(label.to_string()).h(18.0).center_y().cursor(Cursor::Pointer)
         .on_drag(move |s: &mut App, d: &mut Drag, _: &mut Tx| {
             if d.w > 0.0 {

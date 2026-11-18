@@ -44,7 +44,8 @@ pub enum Request {
     Move { playlist: String, entry: String, before: Option<String> },
     Art(String),
     /// The words to a track, which plays for this many seconds (0 when unknown).
-    Lyrics(Track, f64),
+    /// A song's lyrics, given its length. The flag says whether LRCLIB may be asked.
+    Lyrics(Track, f64, bool),
 }
 
 type Res<T> = Result<T, String>;
@@ -263,10 +264,12 @@ impl Worker {
                 };
                 Reply::Edited { playlist, done }
             }
-            Request::Lyrics(track, duration) => {
+            Request::Lyrics(track, duration, timed) => {
                 let query = words::Query { title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(), duration };
                 // LRCLIB first, since it has the timings; YouTube Music's own words are untimed.
-                let found = match words::lrclib(&self.http, &query).await {
+                // With timed lyrics turned off, LRCLIB is never told what is playing.
+                let timed = if timed { words::lrclib(&self.http, &query).await } else { Ok(None) };
+                let found = match timed {
                     Ok(Some(lyrics)) => Ok(Some(lyrics)),
                     missed => match with_client!(&client, |yt| youtube_lyrics(yt, &track.id).await) {
                         Ok(Some(lyrics)) => Ok(Some(lyrics)),

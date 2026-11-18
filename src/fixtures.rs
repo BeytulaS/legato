@@ -287,3 +287,15 @@ pub fn light(s: &mut App) {
     search(s);
     s.omarchy = Some(Palette::from_toml("accent = \"#3b6ea5\"\nbackground = \"#f4f1ea\"\nforeground = \"#2b2a27\"", 0.0));
 }
+
+pub fn settings(s: &mut App) {
+    base(s);
+    playing(s);
+    s.route = Route::Settings;
+}
+
+/// The album page with every effect turned off, as the settings page's "Turn all off" leaves it.
+pub fn plain(s: &mut App) {
+    album(s);
+    s.settings.set_effects(false);
+}

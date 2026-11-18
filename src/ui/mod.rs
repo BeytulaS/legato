@@ -8,24 +8,30 @@ mod now;
 mod zen;
 mod pages;
 mod parts;
+mod settings;
 
 use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use crate::app::{App, Route, Source};
 use crate::model::{Kind, LIKED};
-use parts::{BODY, CAPS, FIGURE, H2, SMALL, track_list};
+use parts::{BODY, CAPS, Effects, FIGURE, H2, SMALL, track_list};
 
 /// The gap between the sheets, like the gaps between tiled windows.
 const GAP: f32 = 6.0;
 
 /// A pane of tinted glass over the ambient wash: the page and the queue sit on these. The
-/// rim is lit from above, as glass catches light on its top edge.
+/// rim is lit from above, as glass catches light on its top edge. With glass turned off it is
+/// a plain pane in the theme's background, which is one flat fill for the GPU where the glass
+/// is three translucent layers the size of the pane.
 fn sheet(s: &App) -> El {
     let p = &s.pal();
-    col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).fill(p.bg.alpha(0.7))
+    let pane = col().h_full().radius(p.r(12.0)).clip_rounded(p.r(12.0)).shade(s, 8.0, 32.0, rune::Color::BLACK.alpha(0.22));
+    if !s.settings.glass {
+        return pane.fill(p.bg).border(1.0, p.line);
+    }
+    pane.fill(p.bg.alpha(0.7))
         .gradient(p.text.alpha(0.03), rune::Color::TRANSPARENT)
         .border_gradient(1.0, p.text.alpha(0.13), p.text.alpha(0.03))
-        .shadow(8.0, 32.0, rune::Color::BLACK.alpha(0.22))
 }
 
 /// What the glass sits on: the playing song's cover, blurred into a wash across the whole
@@ -59,9 +65,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.settle_scale(cx.env().scale);
     s.art.begin_pass();
     let p = &s.pal();
-    cx.help_look(parts::tooltip(p));
+    cx.help_look(parts::tooltip(p, s.settings.shadows));
+    if !s.settings.motion {
+        // Every change lands at once, as it does when the system asks for less motion.
+        cx.reduced_motion(true);
+    }
+    let mut ground = col().w_full().h_full().fill(p.panel);
+    if s.settings.wash {
+        ground = ground.child(ambient(s));
+    }
     if s.zen {
-        let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(zen::view(s, cx));
+        let mut root = ground.child(zen::view(s, cx));
         if s.show_help {
             root = root.child(help(s));
         }
@@ -77,7 +91,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             body = body.child(queue(s));
         }
     }
-    let mut root = col().w_full().h_full().fill(p.panel).child(ambient(s)).child(body);
+    let mut root = ground.child(body);
     if let Some((message, _)) = &s.notice {
         root = root.child(
             row().key("notice").w_full().px(20.0).py(10.0).gap(10.0).center_y().fill(p.raised.alpha(0.7))
@@ -157,6 +171,11 @@ fn sidebar(s: &App, cx: &Cx<App>) -> El {
         nav_row(s, "sign-in", "Sign in", &icons::USER, s.route == Route::SignIn).on_press(|s: &mut App| s.go(Route::SignIn))
     };
 
+    let foot = col().gap(2.0)
+        .child(nav_row(s, "nav-settings", "Settings", &icons::SETTINGS, s.route == Route::Settings)
+            .on_press(|s: &mut App| s.go(Route::Settings)))
+        .child(account);
+
     let mark = col().size(26.0, 26.0).radius(p.r(7.0)).center().fill(p.accent)
         .child(icon(&icons::LEGATO, 17.0).color(p.on_accent));
     let mut side = col().key("sidebar").w(232.0).h_full().padding(10.0).pt(8.0 + traffic_lights(cx)).gap(16.0)
@@ -171,7 +190,7 @@ fn sidebar(s: &App, cx: &Cx<App>) -> El {
     } else {
         side = side.child(spacer());
     }
-    side.child(account)
+    side.child(foot)
 }
 
 fn queue(s: &App) -> El {
@@ -190,7 +209,7 @@ fn queue(s: &App) -> El {
         .child(body)
 }
 
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 17] = [
     ("Space", "Play or pause"),
     ("N  /  P", "Next or previous track"),
     ("←  /  →", "Seek 5 seconds"),
@@ -205,22 +224,25 @@ const KEYS: [(&str, &str); 16] = [
     ("/  or  Ctrl+K", "Search"),
     ("Backspace", "Back"),
     ("Esc", "Leave the search field"),
+    ("Ctrl+,", "Settings"),
     ("?", "This list"),
     ("Ctrl+Q", "Quit"),
 ];
 
-/// A frosted card over a dimmed, blurred window, closed by pressing outside it or Esc.
-fn overlay(key: &'static str, card: El, close: fn(&mut App)) -> El {
-    col().key(key).absolute(0.0, 0.0).w_full().h_full().center().backdrop_blur(12.0).fill(rune::Color::BLACK.alpha(0.4))
+/// A frosted card over a dimmed, blurred window, closed by pressing outside it or Esc. With
+/// glass off the window is only dimmed, a little more to set the card apart.
+fn overlay(s: &App, key: &'static str, card: El, close: fn(&mut App)) -> El {
+    col().key(key).absolute(0.0, 0.0).w_full().h_full().center()
+        .frost(s, 12.0, rune::Color::BLACK.alpha(0.4), rune::Color::BLACK.alpha(0.55))
         .on_press(move |s: &mut App| close(s))
         .child(card)
 }
 
 fn card(s: &App, key: &'static str) -> El {
     let p = &s.pal();
-    col().key(key).padding(28.0).gap(20.0).radius(p.r(14.0)).fill(p.raised.alpha(0.72))
-        .backdrop_blur(30.0).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
-        .shadow(24.0, 64.0, rune::Color::BLACK.alpha(0.45))
+    col().key(key).padding(28.0).gap(20.0).radius(p.r(14.0))
+        .frost(s, 30.0, p.raised.alpha(0.72), p.raised).border_gradient(1.0, p.text.alpha(0.18), p.text.alpha(0.04))
+        .shade(s, 24.0, 64.0, rune::Color::BLACK.alpha(0.45))
         // Presses inside the card stay in it rather than closing the overlay.
         .on_press(|_: &mut App| {})
 }
@@ -236,7 +258,7 @@ fn confirm_sign_out(s: &App) -> El {
                 .on_press(|s: &mut App| s.confirm_sign_out = false))
             .child(parts::button(s, "sign-out-confirm", "Sign out", Some(&icons::SIGN_OUT), true)
                 .on_press(|s: &mut App| s.sign_out())));
-    overlay("sign-out-dialog", card, |s| s.confirm_sign_out = false)
+    overlay(s, "sign-out-dialog", card, |s| s.confirm_sign_out = false)
 }
 
 /// Picks one of the account's playlists for a song, or names a new one to make with it.
@@ -280,7 +302,7 @@ fn add_sheet(s: &App) -> El {
             .child(field))
         .child(parts::button(s, "create-playlist", "Create", None, !s.new_playlist.text.trim().is_empty())
             .on_press(|s: &mut App| s.create_playlist())));
-    overlay("add-dialog", card, |s| s.adding = None)
+    overlay(s, "add-dialog", card, |s| s.adding = None)
 }
 
 fn help(s: &App) -> El {
@@ -294,7 +316,7 @@ fn help(s: &App) -> El {
     let card = card(s, "help-card").w(400.0)
         .child(text("Keyboard").font(H2).color(p.text))
         .child(list);
-    overlay("help", card, |s| s.show_help = false)
+    overlay(s, "help", card, |s| s.show_help = false)
 }
 
 #[cfg(test)]
@@ -305,6 +327,7 @@ mod tests {
     use crate::app::{App, Playback, Route};
     use crate::fixtures;
     use crate::model::Kind;
+    use crate::settings::{Quality, Settings};
 
     fn runtime(scene: fn(&mut App)) -> Runtime<App> {
         let mut app = App::new();
@@ -512,6 +535,63 @@ mod tests {
         let mut rt = runtime(fixtures::empty);
         press(&mut rt, rune::Key::Text("z".into()));
         assert!(!rt.state.zen);
+    }
+
+    #[test]
+    fn settings_open_from_the_sidebar_and_a_press_changes_one() {
+        let mut rt = runtime(fixtures::album);
+        click(&mut rt, "nav-settings");
+        assert_eq!(rt.state.route, Route::Settings);
+        let defaults = rt.state.settings;
+        click(&mut rt, "set-glass");
+        assert_eq!(rt.state.settings, Settings { glass: false, ..defaults });
+        click(&mut rt, "set-autoplay");
+        click(&mut rt, "quality-saver");
+        assert_eq!(rt.state.settings, Settings { glass: false, autoplay: false, quality: Quality::Saver, ..defaults });
+        // One press turns off what is only for show, and the next brings all of it back.
+        click(&mut rt, "set-effects");
+        assert!(!rt.state.settings.any_effect());
+        assert_eq!((rt.state.settings.autoplay, rt.state.settings.timed_lyrics), (false, true), "the rest is left alone");
+        click(&mut rt, "set-effects");
+        assert_eq!(rt.state.settings, Settings { autoplay: false, quality: Quality::Saver, ..defaults });
+        click(&mut rt, "back");
+        assert_eq!(rt.state.route, Route::Collection(Kind::Album, "Album-0".into()));
+        rt.key(rune::KeyEvent { key: rune::Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.route, Route::Settings);
+    }
+
+    /// How many of the elements that have a key cast a shadow.
+    fn shadows(rt: &Runtime<App>) -> usize {
+        let keys = rt.elements().into_iter().filter_map(|e| e.key);
+        keys.filter(|key| rt.presented_pose(key).is_some_and(|pose| !pose.shadows().is_empty())).count()
+    }
+
+    #[test]
+    fn with_the_effects_off_nothing_of_them_is_drawn() {
+        let full = runtime(fixtures::album);
+        assert!(full.find("glow").is_some() && shadows(&full) > 0);
+        let plain = runtime(fixtures::plain);
+        assert!(plain.find("glow").is_none());
+        assert_eq!(shadows(&plain), 0);
+        // The page is all still there.
+        assert!(plain.find("play-all").is_some() && plain.find("collection-Album-0-rows").is_some() && plain.find("seek").is_some());
+    }
+
+    #[test]
+    fn zen_without_its_bars_is_a_still_picture() {
+        let mut rt = runtime(fixtures::album);
+        rt.update(|s, _| s.flip(|x| &mut x.bars));
+        press(&mut rt, rune::Key::Text("z".into()));
+        assert!(rt.state.zen && rt.find("zen-cover").is_some() && rt.find("zen-bars").is_none());
+        // Sound that was measured before the bars went off moves nothing.
+        rt.update(|s, _| s.meter.shown = [1.0; 8]);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.presented_pose("zen-cover").map(|pose| pose.scale()), Some(1.0));
+        // Turned back on with zen open, they show at once.
+        rt.update(|s, _| s.flip(|x| &mut x.bars));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("zen-bars").is_some());
     }
 
     #[test]

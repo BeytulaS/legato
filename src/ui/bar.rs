@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, Phase, SurfaceFit, col, el, icon, row, text};
 
 use super::icons;
-use super::parts::{FIGURE, SMALL, STRONG, art, icon_button, slider};
+use super::parts::{Effects, FIGURE, SMALL, STRONG, art, icon_button, slider};
 use crate::app::{App, Playback};
 use crate::model::clock;
 use crate::queue::Repeat;
@@ -25,7 +25,7 @@ fn now_playing(s: &App) -> El {
     let (glyph, ink) = if liked { (&icons::HEART_FULL, p.accent) } else { (&icons::HEART, p.dim) };
     // The cover's colours spill softly around it, as the open page's do.
     let mut cover = col().size(56.0, 56.0);
-    if let Some(pixels) = track.thumb.as_deref().and_then(|u| s.art.pixels(u)) {
+    if let Some(pixels) = track.thumb.as_deref().and_then(|u| s.art.pixels(u)).filter(|_| s.settings.wash) {
         cover = cover.child(el().absolute(-14.0, -14.0).size(84.0, 84.0).pixels_fit(pixels, SurfaceFit::Fill).blur(18.0).opacity(0.45));
     }
     cover = cover.child(art(s, &track.thumb, 56.0, p.r(8.0)).absolute(0.0, 0.0));
@@ -60,7 +60,7 @@ fn transport(s: &App) -> El {
         .help(if playing { "Pause" } else { "Play" }).help_keys(["Space"]).help_above()
         .size(40.0, 40.0).radius(20.0).center().cursor(Cursor::Pointer).press_scale(0.92)
         .fill(if active { p.accent } else { p.text.alpha(0.12) })
-        .shadow(4.0, 18.0, if active { p.accent.alpha(0.35) } else { Color::TRANSPARENT })
+        .shade(s, 4.0, 18.0, if active { p.accent.alpha(0.35) } else { Color::TRANSPARENT })
         .opacity(if s.playback == Playback::Loading { 0.6 } else { 1.0 })
         .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0).color(if active { p.on_accent } else { p.faint }))
         .on_press(|s: &mut App| s.toggle_pause());

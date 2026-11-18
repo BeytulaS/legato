@@ -27,6 +27,7 @@ It is not made, supported or endorsed by Google.
 - Add any song to one of your playlists, or to a new one, from its row or the bar. On your
   own playlists, take songs out and drag them into a new order by the handle at the left.
 - Media keys and the desktop's bar, through MPRIS (Linux only).
+- A settings page, from the sidebar or Ctrl+,: the look, playback and lyrics, described below.
 
 It leaves out uploads, renaming and deleting playlists, video, downloads and podcasts.
 
@@ -60,6 +61,33 @@ sign-in has expired. The cookie is stored in `~/.config/legato/cookie` (on macOS
 
 Searching and playing work without signing in.
 
+## Settings
+
+**Settings** in the sidebar, or Ctrl+, opens them. A change takes effect as it is made and is
+saved in `~/.config/legato/settings.toml` (on macOS,
+`~/Library/Application Support/legato/settings.toml`).
+
+The look is five effects, all on at first. Each is drawn again for every frame, so on a slow
+graphics card turning them off makes Legato smoother; glass and cover colours cost the most.
+**Turn all off** does it in one press: an album page then takes about a quarter of the time to
+draw.
+
+| Setting | Off |
+| --- | --- |
+| Cover colours | No wash of the playing cover behind the window, or of an album behind its page |
+| Glass | Plain panes in place of translucent ones, and no blur behind the top bar and dialogs |
+| Shadows and soft edges | No shadows, and rows that scroll sideways end without a fade |
+| Motion | Nothing glides or slides: a change lands at once, with a short fade at most |
+| Bars in zen | Zen is a still picture, and mpv stops measuring the sound |
+
+The rest:
+
+| Setting | Does |
+| --- | --- |
+| Keep playing | When the queue runs out, carries on with what YouTube Music would play next |
+| Audio quality | Best is about 130 kbit/s; Data saver is about 65. A change applies from the next song |
+| Timed lyrics | Asks LRCLIB for lyrics that follow the song. Off, LRCLIB is never contacted and only YouTube Music's untimed words show |
+
 ## Keys
 
 | Key | Does |
@@ -78,6 +106,7 @@ Searching and playing work without signing in.
 | / or Ctrl+K | Search |
 | Backspace | Back |
 | Esc | Leave zen, the now-playing view or the search field |
+| Ctrl+, | Settings |
 | ? | List these keys |
 | Ctrl+Q | Quit |
 

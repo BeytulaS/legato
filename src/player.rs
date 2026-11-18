@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::settings::Quality;
+
 #[derive(Debug, PartialEq)]
 pub enum Event {
     /// The stream is open and sound is about to start.
@@ -60,15 +62,15 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn spawn(volume: f64, wake: impl Fn() + Send + Clone + 'static) -> Player {
-        Player::spawn_with(volume, &[], wake)
+    pub fn spawn(volume: f64, quality: Quality, wake: impl Fn() + Send + Clone + 'static) -> Player {
+        Player::spawn_with(volume, quality, &[], wake)
     }
 
     /// `extra` goes to mpv as it is; the tests use it to play without a sound device.
-    pub fn spawn_with(volume: f64, extra: &[&str], wake: impl Fn() + Send + Clone + 'static) -> Player {
+    pub fn spawn_with(volume: f64, quality: Quality, extra: &[&str], wake: impl Fn() + Send + Clone + 'static) -> Player {
         let (commands, command_rx) = channel::<Value>();
         let (event_tx, events) = channel();
-        let (child, mut stream) = match start(volume, extra) {
+        let (child, mut stream) = match start(volume, quality, extra) {
             Ok(started) => started,
             Err(e) => {
                 let _ = event_tx.send(Event::Failed(format!("Couldn't start mpv: {e}. Install it with: {INSTALL}")));
@@ -110,6 +112,11 @@ impl Player {
 
     pub fn set_volume(&self, volume: f64) {
         self.command(json!(["set_property", "volume", volume]));
+    }
+
+    /// The stream asked for from the next song on; the one playing keeps the stream it has.
+    pub fn set_quality(&self, quality: Quality) {
+        self.command(json!(["set_property", "ytdl-format", quality.format()]));
     }
 
     /// Starts or stops measuring the sound and sending [`Event::Levels`]. mpv takes the filter in
@@ -159,12 +166,13 @@ fn with_homebrew(path: Option<std::ffi::OsString>) -> std::ffi::OsString {
 /// never leaves music playing with no window to stop it.
 const MPV_FD: i32 = 3;
 
-fn start(volume: f64, extra: &[&str]) -> std::io::Result<(Child, UnixStream)> {
+fn start(volume: f64, quality: Quality, extra: &[&str]) -> std::io::Result<(Child, UnixStream)> {
     let (ours, theirs) = UnixStream::pair()?;
     let mut command = Command::new("mpv");
     command
         .args(["--no-config", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no"])
-        .args(["--ytdl=yes", "--ytdl-format=bestaudio/best", "--cache=yes", "--audio-client-name=legato"])
+        .args(["--ytdl=yes", "--cache=yes", "--audio-client-name=legato"])
+        .arg(format!("--ytdl-format={}", quality.format()))
         .args(extra)
         .arg(format!("--volume={volume}"))
         .arg(format!("--input-ipc-client=fd://{MPV_FD}"))
@@ -272,7 +280,7 @@ mod tests {
     #[test]
     #[ignore = "needs the network, mpv and yt-dlp"]
     fn live_playback_starts_reports_time_and_seeks() {
-        let player = Player::spawn_with(50.0, &["--ao=null"], || {});
+        let player = Player::spawn_with(50.0, Quality::Best, &["--ao=null"], || {});
         player.play("FgILRynkeNg");
         let wait = |want: &dyn Fn(&Event) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(40);
@@ -306,7 +314,7 @@ mod live_meter {
     #[test]
     #[ignore = "needs the network, mpv and yt-dlp"]
     fn live_levels_come_while_visualising_and_stop_after() {
-        let player = Player::spawn_with(50.0, &["--ao=null"], || {});
+        let player = Player::spawn_with(50.0, Quality::Best, &["--ao=null"], || {});
         player.play("FgILRynkeNg");
         let next = |want: &dyn Fn(&Event) -> bool, secs: u64| {
             let deadline = Instant::now() + Duration::from_secs(secs);

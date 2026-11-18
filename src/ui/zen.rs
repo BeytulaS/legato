@@ -5,7 +5,7 @@ use rune::{Cx, El, SurfaceFit, col, el, icon, row, text};
 
 use super::icons;
 use super::now::TITLE;
-use super::parts::{BODY, icon_button};
+use super::parts::{BODY, Effects, icon_button};
 use crate::app::App;
 use crate::player::BANDS;
 
@@ -29,13 +29,17 @@ pub fn view(s: &App, cx: &Cx<App>) -> El {
     // The cover takes what room the window has once the words and bars are under it.
     let [w, h] = cx.layout_size("zen").unwrap_or([1180.0, 760.0]);
     let side = (h - 300.0).min(w * 0.5).clamp(160.0, 520.0);
-    let bass = (s.meter.shown[0] + s.meter.shown[1]) / 2.0;
-    page.child(col().w_full().grow(1.0).min_h(0.0).center().gap(28.0)
+    // With the bars turned off nothing is measured, and the cover keeps still.
+    let bass = if s.settings.bars { (s.meter.shown[0] + s.meter.shown[1]) / 2.0 } else { 0.0 };
+    let mut middle = col().w_full().grow(1.0).min_h(0.0).center().gap(28.0)
         .child(cover(s, track, side, bass))
         .child(col().w(side.max(360.0)).gap(6.0).items_center()
             .child(text(track.title.clone()).key("zen-title").font(TITLE).color(p.text).wrap().max_lines(2).align(rune::Align::Center))
-            .child(text(track.artist.clone()).font(BODY).color(p.dim).truncate()))
-        .child(bars(s)))
+            .child(text(track.artist.clone()).font(BODY).color(p.dim).truncate()));
+    if s.settings.bars {
+        middle = middle.child(bars(s));
+    }
+    page.child(middle)
 }
 
 /// The cover, its glow and size swelling a little with the bass.
@@ -45,7 +49,7 @@ fn cover(s: &App, track: &crate::model::Track, side: f32, bass: f32) -> El {
     let pixels = large.as_deref().and_then(|u| s.art.pixels(u)).or_else(|| track.thumb.as_deref().and_then(|u| s.art.pixels(u)));
     let tile = col().key("zen-cover").size(side, side).radius(p.r(16.0)).fill(p.raised)
         .scale(1.0 + 0.018 * bass)
-        .shadow(28.0, 90.0 + 40.0 * bass, p.accent.alpha(0.12 + 0.3 * bass));
+        .shade(s, 28.0, 90.0 + 40.0 * bass, p.accent.alpha(0.12 + 0.3 * bass));
     match pixels {
         Some(pixels) => tile.pixels_fit(pixels, SurfaceFit::Fill),
         None => tile.center().child(icon(&icons::NOTE, 64.0).color(p.faint.alpha(0.6))),
