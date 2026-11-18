@@ -279,9 +279,61 @@ pub fn wash(brightness: Option<f32>, target: f32, most: f32) -> f32 {
     }
 }
 
+/// The side of the grain's tile, in pixels.
+pub const GRAIN: u32 = 512;
+
+/// Noise that dithers a faint wash over `ground`, an sRGB colour, when the tile is drawn at
+/// the returned opacity, one texel to a device pixel. A window holds 8 bits a channel, so a
+/// wash a few percent strong spans only a few steps of it across the window, and each step
+/// shows as a band. The grain moves each pixel up or down by up to one step, so the edges
+/// between them break up. Seen through the opacity, each texel is the ground plus that much,
+/// and so the ground shows through unchanged on average. A wash under it loses `opacity` of
+/// its strength, which its own opacity makes up.
+pub fn grain(ground: [f32; 3]) -> (Vec<u8>, f32) {
+    let srgb = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let base = ground.map(|c| lin(c.clamp(0.0, 1.0)));
+    let step = ground.map(|c| lin((c + 1.0 / 255.0).min(1.0)) - lin(c.clamp(0.0, 1.0)));
+    // The faintest opacity that leaves room for a step either way of the ground; over black or
+    // white there is none, and the grain only moves away from it.
+    let opacity = (0..3).map(|c| step[c] / base[c].min(1.0 - base[c]).max(1e-6)).fold(0.04, f32::max).min(0.25);
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let rgba = (0..GRAIN * GRAIN).flat_map(|_| {
+        // Two draws summed: the triangular noise that dithers without leaving its own pattern.
+        let u = next() + next() - 1.0;
+        let texel = |c: usize| (srgb((base[c] + step[c] * u / opacity).clamp(0.0, 1.0)) * 255.0).round() as u8;
+        [texel(0), texel(1), texel(2), 255]
+    }).collect();
+    (rgba, opacity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grain_shifts_the_ground_by_a_step_and_keeps_it_on_average() {
+        let lin = |v: u8| linear(v);
+        for ground in [[0.11f32, 0.105, 0.12], [0.93, 0.93, 0.92]] {
+            let (rgba, opacity) = grain(ground);
+            assert_eq!(rgba.len(), (GRAIN * GRAIN * 4) as usize);
+            assert!(opacity > 0.0 && opacity <= 0.25, "{opacity}");
+            let base = ((ground[0] + 0.055) / 1.055).powf(2.4);
+            let step = (((ground[0] + 1.0 / 255.0 + 0.055) / 1.055).powf(2.4)) - base;
+            // What a texel adds to the ground once drawn at its opacity, in steps.
+            let shifts: Vec<f32> = rgba.chunks_exact(4).map(|p| opacity * (lin(p[0]) - base) / step).collect();
+            let mean = shifts.iter().sum::<f32>() / shifts.len() as f32;
+            let reach = shifts.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(mean.abs() < 0.05, "the ground stays where it was: {mean}");
+            assert!(reach > 0.8 && reach < 1.2, "about one step either way: {reach}");
+        }
+    }
 
     #[test]
     fn a_blurred_cover_keeps_its_colours_and_loses_its_edges() {

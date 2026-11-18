@@ -157,6 +157,13 @@ pub struct App {
     /// whole window.
     pub zen: bool,
     pub meter: crate::meter::Meter,
+    /// Seconds the wash behind the now-playing view and zen has drifted. It only runs while it
+    /// moves, so a pause holds it where it was.
+    pub drift: f64,
+    /// The poll's clock when the drift last ran.
+    drift_clock: Option<f64>,
+    /// The poll's clock at which the wave and the drift next move.
+    motion_at: Option<f64>,
     /// Lyrics by track id, kept for the session so going back to a song doesn't fetch again.
     pub lyrics: HashMap<String, Load<Option<Lyrics>>>,
     /// The lyric line the view last centred.
@@ -175,6 +182,8 @@ pub struct App {
 }
 
 const NOTICE: Duration = Duration::from_secs(6);
+/// How often the wave in zen and the drifting wash move.
+const MOTION_FRAME: Duration = Duration::from_millis(33);
 /// How long typing must pause before a search goes out. Each one is four requests, so not
 /// every letter; YouTube then takes about half a second to answer.
 const SEARCH_PAUSE: Duration = Duration::from_millis(220);
@@ -182,6 +191,12 @@ const SEARCH_PAUSE: Duration = Duration::from_millis(220);
 const SEARCHES_KEPT: usize = 40;
 
 impl App {
+    /// Whether the wash drifts: behind the now-playing view and zen, while a song plays, and only
+    /// when the wash and motion are on.
+    pub fn wash_moves(&self) -> bool {
+        (self.show_now || self.zen) && self.playback == Playback::Playing && self.settings.wash && self.settings.motion
+    }
+
     pub fn pal(&self) -> Palette {
         self.pal.get()
     }
@@ -234,6 +249,9 @@ impl App {
             show_now: false,
             zen: false,
             meter: Default::default(),
+            drift: 0.0,
+            drift_clock: None,
+            motion_at: None,
             lyrics: HashMap::new(),
             lyric_line: None,
             lyric_jump: false,
@@ -1022,7 +1040,7 @@ impl App {
 }
 
 /// Runs before every frame: lands whatever the workers sent. True when the view must rebuild.
-pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let (mut replies, mut events, mut controls, mut palette) = (Vec::new(), Vec::new(), Vec::new(), None);
     if let Some(services) = &s.services {
@@ -1031,7 +1049,10 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
         controls.extend(services.mpris.controls.try_iter());
         palette = services.theme.try_iter().last();
     }
-    changed |= !replies.is_empty() || !events.is_empty() || !controls.is_empty();
+    // A reading of the sound shows only once it is heard, which the motion frames below see to,
+    // so on its own it draws nothing: mpv sends some thirty a second, out of step with them.
+    let shows = |e: &Event| !matches!(e, Event::Levels(_));
+    changed |= !replies.is_empty() || events.iter().any(shows) || !controls.is_empty();
     replies.into_iter().for_each(|r| s.on_reply(r));
     events.into_iter().for_each(|e| s.on_player(e));
     controls.into_iter().for_each(|c| s.on_control(c));
@@ -1061,14 +1082,40 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if s.zen && s.settings.bars {
-        let quiet = s.playback != Playback::Playing;
-        if s.meter.step(Instant::now(), quiet) {
-            // The wave follows the sound exactly; the meter does its own easing.
-            tx.instant();
-            tx.wake_after(Duration::from_millis(16));
-            changed = true;
+    // The wave and the drift move together, thirty frames a second: smooth enough for both, and
+    // half what the wave cost at sixty. A poll between two frames, for the position say, leaves
+    // them where they are.
+    let wave = s.zen && s.settings.bars;
+    let drifts = s.wash_moves();
+    if wave || drifts {
+        let due = s.motion_at.is_none_or(|at| clock >= at - 0.002);
+        let mut moving = drifts;
+        if due {
+            s.motion_at = Some(clock + MOTION_FRAME.as_secs_f64());
+            if drifts {
+                // A long gap, a suspend say, moves it on as if a moment had passed, not with a jump.
+                s.drift += s.drift_clock.map_or(0.0, |last| (clock - last).clamp(0.0, 0.1));
+                s.drift_clock = Some(clock);
+                changed = true;
+            }
+            if wave && s.meter.step(Instant::now(), s.playback != Playback::Playing) {
+                // The wave follows the sound exactly; the meter does its own easing.
+                tx.instant();
+                changed = true;
+                moving = true;
+            }
+        } else {
+            moving |= wave;
         }
+        if moving {
+            let left = s.motion_at.map_or(0.0, |at| (at - clock).max(0.0));
+            tx.wake_after(Duration::from_secs_f64(left));
+        }
+    } else {
+        s.motion_at = None;
+    }
+    if !drifts {
+        s.drift_clock = None;
     }
     if s.search_due.is_some_and(|due| due <= Instant::now()) {
         s.run_search();
@@ -1171,6 +1218,46 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track { id: id.into(), title: id.into(), duration: "3:00".into(), ..Track::default() }
+    }
+
+    #[test]
+    fn zen_moves_thirty_times_a_second_however_often_it_is_woken() {
+        let mut s = App::new();
+        let mut tx = Tx::default();
+        s.playback = Playback::Playing;
+        s.zen = true;
+        s.meter.hear([-10.0; crate::player::BANDS], Instant::now() - Duration::from_secs(1));
+        // Woken four times a frame, as mpv's readings and the position do between them.
+        let drawn = (0..240).filter(|i| poll(&mut s, *i as f64 / 240.0, &mut tx)).count();
+        assert!((29..=31).contains(&drawn), "{drawn}");
+        assert!(s.meter.shown.iter().any(|&v| v > 0.0), "the wave moved");
+    }
+
+    #[test]
+    fn the_wash_drifts_only_while_a_song_plays_in_the_now_view_or_zen() {
+        let mut s = App::new();
+        let mut tx = Tx::default();
+        let run = |s: &mut App, tx: &mut Tx, from: f64| {
+            for i in 0..=30 {
+                poll(s, from + i as f64 / 30.0, tx);
+            }
+        };
+        s.playback = Playback::Playing;
+        run(&mut s, &mut tx, 0.0);
+        assert_eq!(s.drift, 0.0, "the pages keep still");
+        s.show_now = true;
+        run(&mut s, &mut tx, 10.0);
+        assert!((s.drift - 1.0).abs() < 1e-6, "a second of the clock is a second of drift: {}", s.drift);
+        // Paused, it holds where it was, and starting again carries on from there with no jump
+        // for the time it was held.
+        s.playback = Playback::Paused;
+        run(&mut s, &mut tx, 20.0);
+        s.playback = Playback::Playing;
+        run(&mut s, &mut tx, 300.0);
+        assert!((s.drift - 2.0).abs() < 1e-6, "{}", s.drift);
+        s.settings.motion = false;
+        run(&mut s, &mut tx, 400.0);
+        assert!((s.drift - 2.0).abs() < 1e-6, "no motion, no drift");
     }
 
     fn app() -> App {

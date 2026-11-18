@@ -16,16 +16,20 @@ pub(super) const TITLE: TextStyle = TextStyle::new(28.0, 800.0).lh(34.0).trackin
 
 /// The gap between lyric lines.
 const GAP: f32 = 6.0;
+/// The widest the cover and the lyrics together grow.
+pub(super) const WIDEST: f32 = 1480.0;
 /// Where the line being sung sits, as a fraction of the way down the lyrics.
 const FOCUS: f32 = 0.38;
 
 pub fn view(s: &App, cx: &Cx<App>) -> El {
     let p = &s.pal();
-    let page = row().key("now").w_full().grow(1.0).min_h(0.0).px(48.0).pb(8.0).gap(56.0);
+    let page = row().key("now").w_full().grow(1.0).min_h(0.0).px(48.0).pb(8.0).justify_center();
     let Some(track) = s.queue.current() else {
         return page.center().child(text("Nothing playing").font(H2).color(p.faint));
     };
-    page.child(about(s, cx, track)).child(side(s, cx, track))
+    // On a wide window the cover and the words keep to a width that reads as one, in the
+    // middle, rather than the words running on toward an empty right half.
+    page.child(row().w_full().max_w(WIDEST).h_full().gap(56.0).child(about(s, cx, track)).child(side(s, cx, track)))
 }
 
 /// The cover as large as the column allows, with what is playing under it.

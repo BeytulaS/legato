@@ -9,10 +9,14 @@ use crate::model::clock;
 use crate::queue::Repeat;
 
 pub fn view(s: &App) -> El {
-    row().key("bar").w_full().h(88.0).px(16.0).gap(16.0).center_y()
-        .child(now_playing(s))
-        .child(transport(s))
-        .child(extras(s))
+    let mut inner = row().w_full().h_full().gap(16.0).center_y();
+    if s.show_now {
+        // Under the now-playing view it keeps to the view's column, so its ends line up with the
+        // cover and the words instead of reaching the window's edges.
+        inner = inner.max_w(super::now::WIDEST);
+    }
+    row().key("bar").w_full().h(88.0).px(16.0).justify_center()
+        .child(inner.child(now_playing(s)).child(transport(s)).child(extras(s)))
 }
 
 fn now_playing(s: &App) -> El {

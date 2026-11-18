@@ -65,13 +65,17 @@ fn cover(s: &App, track: &crate::model::Track, side: f32, swell: f32) -> El {
     let p = &s.pal();
     let large = track.thumb.as_deref().map(crate::api::large);
     let pixels = large.as_deref().and_then(|u| s.art.pixels(u)).or_else(|| track.thumb.as_deref().and_then(|u| s.art.pixels(u)));
-    let tile = col().key("zen-cover").size(side, side).radius(p.r(16.0)).fill(p.raised)
-        .scale(1.0 + 0.014 * swell)
+    // It swells past the edges of a box that keeps its place, rather than by `scale`: Rune
+    // redraws a scale that keeps changing at the display's full rate, where this follows the
+    // meter's own frames. Each step lands as it is; the meter does the easing.
+    let grow = side * 0.007 * swell;
+    let tile = col().key("zen-cover").pin(Some(-grow), Some(-grow), Some(-grow), Some(-grow)).radius(p.r(16.0)).fill(p.raised)
         .shade(s, 28.0, 90.0 + 30.0 * swell, p.accent.alpha(0.12 + 0.22 * swell));
-    match pixels {
+    let tile = match pixels {
         Some(pixels) => tile.pixels_fit(pixels, SurfaceFit::Fill),
         None => tile.center().child(icon(&icons::NOTE, 64.0).color(p.faint.alpha(0.6))),
-    }
+    };
+    el().size(side, side).instant_changes().child(tile)
 }
 
 /// The wave: three strands held at both ends, each swinging as far as its bands are loud, and

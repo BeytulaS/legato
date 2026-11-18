@@ -36,8 +36,9 @@ fn sheet(s: &App) -> El {
 
 /// What the glass sits on: the playing song's cover, blurred into a wash across the whole
 /// window, or a soft glow of the theme's accent while nothing plays.
-fn ambient(s: &App) -> El {
+fn ambient(s: &App, cx: &Cx<App>) -> El {
     let p = &s.pal();
+    let (grain, lost) = grain(p.panel, cx);
     let wash = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let thumb = s.queue.current().and_then(|t| t.thumb.as_deref());
     match thumb.and_then(|u| Some((s.art.blurred(u)?, s.art.brightness(u)))) {
@@ -52,12 +53,61 @@ fn ambient(s: &App) -> El {
             // costs the GPU a second pass over the whole window.
             let ground = if dark { 0.35 } else { 0.55 };
             // The cover is blurred already (`Art::blurred`), so this is one picture to draw.
-            wash.child(el().pin(Some(-200.0), Some(-200.0), Some(-200.0), Some(-200.0))
-                .pixels_fit(blurred, SurfaceFit::Fill).opacity(strength * (1.0 - ground)))
+            // The grain over it takes back a little of its strength, which this makes up.
+            let shown = strength * (1.0 - ground) / (1.0 - lost);
+            // Two copies, the second larger, drift and breathe on loops of their own whose lengths
+            // share no beat, so the colours keep crossing without the motion seeming to repeat.
+            // Each takes a little over half the strength, and together they come to about one.
+            let t = s.drift as f32;
+            let wave = |period: f32, phase: f32| (t * std::f32::consts::TAU / period + phase).sin();
+            // Each grows by moving its edges out rather than by `scale`: Rune redraws a scale
+            // that keeps changing at the display's full rate until it holds still, which a drift
+            // never does. The drift sets each step itself, so it lands at once, unsprung.
+            let [w, h] = cx.layout_size("ground").unwrap_or([1600.0, 1000.0]);
+            let layer = |dx: f32, dy: f32, grow: f32| {
+                let (x, y) = (240.0 + (w + 480.0) * (grow - 1.0) / 2.0, 240.0 + (h + 480.0) * (grow - 1.0) / 2.0);
+                el().pin(Some(dx - x), Some(dy - y), Some(-dx - x), Some(-dy - y)).pixels_fit(blurred, SurfaceFit::Fill).instant_changes()
+            };
+            wash.child(layer(140.0 * wave(47.0, 0.0), 90.0 * wave(59.0, 1.3), 1.08 + 0.05 * wave(37.0, 0.5)).opacity(shown * 0.55))
+                .child(layer(-200.0 * wave(53.0, 3.1), -130.0 * wave(41.0, 0.7), 1.7 + 0.15 * wave(43.0, 2.0)).opacity(shown * 0.55))
+                .child(grain)
         }
         None => wash
-            .radial_gradient([0.1, 0.0], [900.0, 700.0], [(0.0, p.accent.alpha(0.16)), (1.0, p.accent.alpha(0.0))]),
+            .radial_gradient([0.1, 0.0], [900.0, 700.0], [(0.0, p.accent.alpha(0.16 / (1.0 - lost))), (1.0, p.accent.alpha(0.0))])
+            .child(grain),
     }
+}
+
+thread_local! {
+    /// The grain for the last ground it was made for.
+    static GRAIN: std::cell::RefCell<Option<([u32; 3], rune::Pixels, f32)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Grain across the window, dithering the wash under it (`art::grain`), and how much of the
+/// wash's strength it takes. It is tiled one texel to a device pixel: stretched, it would blur
+/// into soft blotches that band as the wash does.
+fn grain(ground: rune::Color, cx: &Cx<App>) -> (El, f32) {
+    let key = [ground.r, ground.g, ground.b].map(f32::to_bits);
+    let (pixels, opacity) = GRAIN.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.as_ref().is_none_or(|(k, ..)| *k != key) {
+            let (rgba, opacity) = crate::art::grain([ground.r, ground.g, ground.b]);
+            let pixels = rune::Pixels::new();
+            pixels.set(crate::art::GRAIN, crate::art::GRAIN, rgba);
+            *cell = Some((key, pixels, opacity));
+        }
+        let (_, pixels, opacity) = cell.as_ref().unwrap();
+        (pixels.clone(), *opacity)
+    });
+    let tile = crate::art::GRAIN as f32 / cx.env().scale.max(0.5);
+    let [w, h] = cx.layout_size("ground").unwrap_or([1600.0, 1000.0]);
+    let mut layer = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    for y in 0..(h / tile).ceil().max(1.0) as usize {
+        for x in 0..(w / tile).ceil().max(1.0) as usize {
+            layer = layer.child(el().absolute(x as f32 * tile, y as f32 * tile).size(tile, tile).pixels_fit(&pixels, SurfaceFit::Fill).opacity(opacity));
+        }
+    }
+    (layer, opacity)
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -70,9 +120,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Every change lands at once, as it does when the system asks for less motion.
         cx.reduced_motion(true);
     }
-    let mut ground = col().w_full().h_full().fill(p.panel);
+    let mut ground = col().key("ground").w_full().h_full().fill(p.panel);
     if s.settings.wash {
-        ground = ground.child(ambient(s));
+        ground = ground.child(ambient(s, cx));
     }
     if s.zen {
         let mut root = ground.child(zen::view(s, cx));
@@ -578,12 +628,19 @@ mod tests {
         assert!(rt.state.zen && rt.find("zen-cover").is_some() && rt.find("zen-wave").is_none());
         // Sound that was measured before the wave went off moves nothing.
         rt.update(|s, _| { s.meter.shown = [1.0; 8]; s.meter.swell = 1.0; });
+        let still = rt.presented("zen-cover").map(|(rect, _)| rect);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.presented_pose("zen-cover").map(|pose| pose.scale()), Some(1.0));
+        assert_eq!(rt.presented("zen-cover").map(|(rect, _)| rect), still);
         // Turned back on with zen open, they show at once.
         rt.update(|s, _| s.flip(|x| &mut x.bars));
         rt.frame(1.0 / 60.0);
         assert!(rt.find("zen-wave").is_some());
+        // And sound swells the cover past where it stood. Turning the wave on starts the meter
+        // afresh, so the sound comes after.
+        rt.update(|s, _| s.meter.swell = 1.0);
+        rt.frame(1.0 / 60.0);
+        let width = |r: Option<[f32; 4]>| r.map_or(0.0, |r| r[2]);
+        assert!(width(rt.presented("zen-cover").map(|(rect, _)| rect)) > width(still) + 1.0);
     }
 
     #[test]
