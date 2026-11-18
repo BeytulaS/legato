@@ -38,6 +38,14 @@ pub struct SearchResults {
     pub playlists: Vec<Item>,
 }
 
+impl SearchResults {
+    /// The pictures the page shows, to fetch.
+    pub fn covers(&self) -> Vec<Option<String>> {
+        let cards = self.albums.iter().chain(&self.artists).chain(&self.playlists).map(|i| &i.thumb);
+        self.songs.iter().map(|t| &t.thumb).chain(cards).cloned().collect()
+    }
+}
+
 /// An album's or playlist's page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Collection {
@@ -63,6 +71,14 @@ pub struct Artist {
     pub singles: Vec<Item>,
 }
 
+impl Artist {
+    /// The pictures the page shows, to fetch.
+    pub fn covers(&self) -> Vec<Option<String>> {
+        let cards = self.albums.iter().chain(&self.singles).map(|i| &i.thumb);
+        self.songs.iter().map(|t| &t.thumb).chain(cards).chain([&self.thumb]).cloned().collect()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Library {
     pub playlists: Vec<Item>,
@@ -73,6 +89,11 @@ pub struct Library {
 }
 
 impl Library {
+    /// The pictures the library and the sidebar show, to fetch.
+    pub fn covers(&self) -> Vec<Option<String>> {
+        self.playlists.iter().chain(&self.albums).chain(&self.artists).map(|i| i.thumb.clone()).collect()
+    }
+
     /// The playlists songs can be added to, in the library's order.
     pub fn own_playlists(&self) -> impl Iterator<Item = &Item> {
         self.playlists.iter().filter(|p| self.own.iter().any(|id| id == p.id.strip_prefix("VL").unwrap_or(&p.id)))
@@ -118,6 +139,21 @@ pub struct Home {
     pub shelves: Vec<Shelf>,
     /// Where the shelves after these are asked for; None once there are no more.
     pub more: Option<String>,
+}
+
+impl Home {
+    /// The pictures the page shows, to fetch.
+    pub fn covers(&self) -> Vec<Option<String>> {
+        self.shelves.iter().flat_map(|shelf| -> Vec<Option<String>> {
+            match shelf {
+                Shelf::Songs { tracks, .. } => tracks.iter().map(|t| t.thumb.clone()).collect(),
+                Shelf::Cards { tiles, .. } => tiles.iter().map(|t| match t {
+                    Tile::Open(item) => item.thumb.clone(),
+                    Tile::Play(track) => track.thumb.clone(),
+                }).collect(),
+            }
+        }).collect()
+    }
 }
 
 /// The playlist id YouTube Music gives a signed-in account's liked songs.

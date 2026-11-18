@@ -138,8 +138,10 @@ async fn serve(
                 if let Some(album) = track.album {
                     metadata = metadata.album(album);
                 }
+                // The desktop draws this larger than a row does, and a row's cover is only as
+                // large as a row needs.
                 if let Some(art) = track.thumb {
-                    metadata = metadata.art_url(art);
+                    metadata = metadata.art_url(crate::api::large(&art));
                 }
                 player.set_metadata(metadata.build()).await?;
             }

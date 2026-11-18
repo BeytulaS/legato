@@ -1,4 +1,5 @@
-//! Artwork: fetched by the API worker, decoded by Rune's image cache, and bounded in number.
+//! Artwork: fetched by the API worker, decoded by Rune's image cache, and bounded in number and
+//! in the memory its decoded pixels take.
 //! Each cover also keeps a small copy blurred once, which the washes of colour behind the window
 //! and the open page draw as they are: blurring a cover across the window on the GPU every frame
 //! cost more than everything else the window draws.
@@ -8,9 +9,13 @@ use std::collections::HashMap;
 
 use rune::{Image, ImageCache, Pixels};
 
-/// Decoded thumbnails kept at once. A long playlist scrolled end to end would otherwise hold
-/// every cover it passed.
+/// Covers kept at once. A long playlist scrolled end to end would otherwise hold every cover
+/// it passed.
 const KEEP: usize = 600;
+/// Bytes of decoded pixels kept at once. A count alone lets large covers add up: one for the
+/// now-playing view is 2.7 MB decoded, and a card's on a 2x display 0.7 MB, so 600 of those
+/// came to about 450 MB.
+const BUDGET: u64 = 256 * 1024 * 1024;
 
 enum Picture {
     /// Bytes from the network, decoded by Rune's image cache.
@@ -26,19 +31,48 @@ struct Slot {
     blurred: Option<Pixels>,
     /// How bright the picture is on average, 0 to 1 in linear light.
     brightness: Option<f32>,
+    /// Bytes of the pixels the app made itself: the blurred copy, and a made picture.
+    made: u64,
     used: Cell<u64>,
 }
 
-#[derive(Default)]
+impl Slot {
+    /// The memory its pixels take. A picture still decoding counts once it has.
+    fn bytes(&self) -> u64 {
+        // Rune keeps a decoded picture with its smaller copies, a third as much again.
+        let decoded = |image: &Image| image.size().map_or(0, |[w, h]| w as u64 * h as u64 * 4 * 4 / 3);
+        self.made + match &self.image {
+            Some(Picture::Decoded(image)) => decoded(image),
+            _ => 0,
+        }
+    }
+}
+
 pub struct Art {
     cache: Option<ImageCache>,
     slots: HashMap<String, Slot>,
     tick: Cell<u64>,
+    /// Where `tick` stood when each of the view's last two runs began.
+    passes: Cell<[u64; 2]>,
+    keep: usize,
+    budget: u64,
+}
+
+impl Default for Art {
+    fn default() -> Art {
+        Art { cache: None, slots: HashMap::new(), tick: Cell::new(0), passes: Cell::new([0; 2]), keep: KEEP, budget: BUDGET }
+    }
 }
 
 impl Art {
     pub fn start(&mut self, cache: ImageCache) {
         self.cache = Some(cache);
+    }
+
+    /// The view is about to run. What it asks for in this run and asked for in the one before
+    /// is what the window shows, and is kept whatever the cache holds.
+    pub fn begin_pass(&self) {
+        self.passes.set([self.passes.get()[1], self.tick.get()]);
     }
 
     fn touch(&self) -> u64 {
@@ -73,34 +107,67 @@ impl Art {
         if self.cache.is_none() || self.slots.contains_key(url) {
             return false;
         }
-        self.slots.insert(url.to_string(), Slot { image: None, blurred: None, brightness: None, used: Cell::new(self.touch()) });
+        self.slots.insert(url.to_string(), Slot { image: None, blurred: None, brightness: None, made: 0, used: Cell::new(self.touch()) });
         true
     }
 
     pub fn land(&mut self, url: &str, bytes: Option<Vec<u8>>, measured: Option<Measured>) {
         let image = bytes.and_then(|b| Some(Picture::Decoded(self.cache.as_ref()?.load(b))));
-        self.keep(url, image, measured);
+        self.keep(url, image, measured, 0);
     }
 
     /// Keeps a picture made in the app, from packed RGBA.
     pub fn put(&mut self, url: &str, width: u32, height: u32, rgba: Vec<u8>) {
         let measured = Measured { brightness: mean_brightness_of(&rgba, 4), blurred: blur(&rgba, 4, width, height) };
-        self.keep(url, Some(Picture::Made(made(width, height, rgba))), Some(measured));
+        let bytes = rgba.len() as u64;
+        self.keep(url, Some(Picture::Made(made(width, height, rgba))), Some(measured), bytes);
     }
 
-    fn keep(&mut self, url: &str, image: Option<Picture>, measured: Option<Measured>) {
+    fn keep(&mut self, url: &str, image: Option<Picture>, measured: Option<Measured>, bytes: u64) {
         let used = Cell::new(self.touch());
-        let (brightness, blurred) = match measured {
-            Some(Measured { brightness, blurred: Blurred { width, height, rgba } }) => (Some(brightness), Some(made(width, height, rgba))),
-            None => (None, None),
+        let (brightness, blurred, soft) = match measured {
+            Some(Measured { brightness, blurred: Blurred { width, height, rgba } }) => {
+                let soft = rgba.len() as u64;
+                (Some(brightness), Some(made(width, height, rgba)), soft)
+            }
+            None => (None, None, 0),
         };
-        self.slots.insert(url.to_string(), Slot { image, blurred, brightness, used });
-        if self.slots.len() > KEEP {
-            let mut ages: Vec<u64> = self.slots.values().map(|s| s.used.get()).collect();
-            ages.sort_unstable();
-            let cutoff = ages[ages.len() - KEEP * 3 / 4];
-            self.slots.retain(|_, s| s.used.get() >= cutoff);
+        self.slots.insert(url.to_string(), Slot { image, blurred, brightness, made: bytes + soft, used });
+        self.trim();
+    }
+
+    /// Past either bound, lets go of the covers asked for longest ago until the cache is three
+    /// quarters full, but never of one the window shows (`begin_pass`): a page with more covers
+    /// than the bounds allow keeps them all while it is open. The app asks again for a page's
+    /// covers when it comes back to it.
+    fn trim(&mut self) {
+        let mut bytes: u64 = self.slots.values().map(Slot::bytes).sum();
+        let mut count = self.slots.len();
+        if count <= self.keep && bytes <= self.budget {
+            return;
         }
+        let shown = self.passes.get()[0];
+        let mut old: Vec<(u64, u64)> = self.slots.values().filter(|s| s.used.get() < shown).map(|s| (s.used.get(), s.bytes())).collect();
+        old.sort_unstable();
+        // Every `used` is a different tick, so one of them marks where the letting go stops.
+        let mut last = None;
+        for (used, weight) in old {
+            if count <= self.keep * 3 / 4 && bytes <= self.budget / 4 * 3 {
+                break;
+            }
+            last = Some(used);
+            count -= 1;
+            bytes -= weight;
+        }
+        if let Some(last) = last {
+            self.slots.retain(|_, s| s.used.get() > last);
+        }
+    }
+
+    /// Whether `url` has a place in the cache, fetched or on its way.
+    #[cfg(test)]
+    pub fn holds(&self, url: &str) -> bool {
+        self.slots.contains_key(url)
     }
 }
 
@@ -241,6 +308,62 @@ mod tests {
         assert!((measured.brightness - 1.0).abs() < 1e-3);
         assert_eq!((measured.blurred.width, measured.blurred.height), (96, 48), "it keeps its shape");
         assert!(measure(b"not a picture").is_none());
+    }
+
+    /// A cache holding 16 by 16 covers named a, b, c and so on, `covers` of them: 1 KiB of
+    /// pixels each and as much again for the blurred copy.
+    fn full(covers: u8) -> Art {
+        let mut art = Art::default();
+        for name in (b'a'..).take(covers as usize) {
+            art.put(&(name as char).to_string(), 16, 16, vec![0; 16 * 16 * 4]);
+        }
+        art
+    }
+
+    fn held(art: &Art) -> String {
+        let mut names: Vec<&str> = art.slots.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names.concat()
+    }
+
+    #[test]
+    fn past_its_bytes_the_cache_lets_go_of_the_covers_drawn_longest_ago() {
+        let mut art = full(8);
+        assert_eq!(art.slots.values().map(Slot::bytes).sum::<u64>(), 8 * 2048);
+        // Two runs of the view that draw only `a`: the rest are no longer on show.
+        for _ in 0..2 {
+            art.begin_pass();
+            assert!(art.pixels("a").is_some());
+        }
+        art.budget = 8 * 2048;
+        art.put("z", 16, 16, vec![0; 16 * 16 * 4]);
+        // Nine covers are over eight covers' worth, so it goes down to six: three quarters.
+        assert_eq!(held(&art), "aefghz", "b, c and d were drawn longest ago");
+        assert!(art.slots.values().map(Slot::bytes).sum::<u64>() <= art.budget * 3 / 4);
+    }
+
+    #[test]
+    fn past_its_count_the_cache_does_the_same() {
+        let mut art = full(8);
+        art.begin_pass();
+        art.begin_pass();
+        art.keep = 8;
+        art.put("z", 16, 16, vec![0; 16 * 16 * 4]);
+        assert_eq!(held(&art), "defghz");
+    }
+
+    #[test]
+    fn covers_on_show_are_kept_whatever_the_cache_holds() {
+        let mut art = full(8);
+        art.budget = 2048;
+        // The view has run since they came, and drew every one of them.
+        art.begin_pass();
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            assert!(art.pixels(name).is_some());
+        }
+        art.begin_pass();
+        art.put("z", 16, 16, vec![0; 16 * 16 * 4]);
+        assert_eq!(held(&art), "abcdefghz");
     }
 
     #[test]

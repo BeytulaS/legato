@@ -12,7 +12,7 @@ use rune::{Key, KeyEvent, Phase, TextEdit, Tx};
 use crate::api::{Api, Reply, Request};
 use crate::art::Art;
 use crate::lyrics::Lyrics;
-use crate::model::{Artist, Chip, Collection, Home, Item, Kind, LIKED, Library, SearchResults, Shelf, Tile, Track, seconds};
+use crate::model::{Artist, Chip, Collection, Home, Item, Kind, LIKED, Library, SearchResults, Shelf, Track, seconds};
 use crate::mpris::{Control, Mpris};
 use crate::player::{Event, Player};
 use crate::queue::Queue;
@@ -179,6 +179,14 @@ impl App {
         self.pal.set(self.omarchy.unwrap_or_else(|| Palette::system(system_dark, system_accent)));
     }
 
+    /// Tells the worker the display's scale, which it sizes thumbnails for. A headless render
+    /// has no display and fetches nothing.
+    pub fn settle_scale(&self, scale: f32) {
+        if self.services.is_some() {
+            crate::api::set_scale(scale);
+        }
+    }
+
     pub fn new() -> App {
         App {
             omarchy: crate::theme::load(),
@@ -308,6 +316,22 @@ impl App {
             Route::Library => self.load_library(),
             Route::Search | Route::SignIn => {}
         }
+        self.want_page();
+    }
+
+    /// Asks for the covers of the page being opened, when it is one already loaded: the cache
+    /// may have let them go while another page was shown (`Art::trim`). Covers it still holds
+    /// aren't fetched again.
+    fn want_page(&mut self) {
+        let covers = match &self.route {
+            Route::Home => self.home.ready().map(Home::covers),
+            Route::Search => self.search.ready().map(SearchResults::covers),
+            Route::Library => self.library.ready().map(Library::covers),
+            Route::Collection(_, id) => self.collection.ready().filter(|c| c.id == *id).map(|c| vec![c.thumb.clone()]),
+            Route::Artist(id) => self.artist.ready().filter(|a| a.id == *id).map(Artist::covers),
+            Route::SignIn => None,
+        };
+        self.want_art(&covers.unwrap_or_default());
     }
 
     /// Loads the home page unless it is loaded or loading.
@@ -731,16 +755,7 @@ impl App {
                     return;
                 }
                 if let Ok(home) = &home {
-                    let urls: Vec<Option<String>> = home.shelves.iter().flat_map(|shelf| -> Vec<Option<String>> {
-                        match shelf {
-                            Shelf::Songs { tracks, .. } => tracks.iter().map(|t| t.thumb.clone()).collect(),
-                            Shelf::Cards { tiles, .. } => tiles.iter().map(|t| match t {
-                                Tile::Open(item) => item.thumb.clone(),
-                                Tile::Play(track) => track.thumb.clone(),
-                            }).collect(),
-                        }
-                    }).collect();
-                    self.want_art(&urls);
+                    self.want_art(&home.covers());
                 }
                 if more.is_none() {
                     if let Some(home) = home.as_ref().ok().filter(|h| !h.chips.is_empty()) {
@@ -767,17 +782,13 @@ impl App {
                     return;
                 }
                 if let Ok(found) = &result {
-                    let cards = found.albums.iter().chain(&found.artists).chain(&found.playlists).map(|i| &i.thumb);
-                    let urls: Vec<Option<String>> = found.songs.iter().map(|t| &t.thumb).chain(cards).cloned().collect();
-                    self.want_art(&urls);
+                    self.want_art(&found.covers());
                 }
                 self.search = Load::from(result);
             }
             Reply::Library(result) => {
                 if let Ok(library) = &result {
-                    let items = library.playlists.iter().chain(&library.albums).chain(&library.artists);
-                    let urls: Vec<Option<String>> = items.map(|i| i.thumb.clone()).collect();
-                    self.want_art(&urls);
+                    self.want_art(&library.covers());
                 }
                 self.library = Load::from(result);
             }
@@ -797,9 +808,7 @@ impl App {
                     return;
                 }
                 if let Ok(artist) = &result {
-                    let items = artist.albums.iter().chain(&artist.singles).map(|i| &i.thumb);
-                    let urls: Vec<Option<String>> = items.chain([&artist.thumb]).cloned().collect();
-                    self.want_art(&urls);
+                    self.want_art(&artist.covers());
                 }
                 self.artist = Load::from(result);
             }
@@ -1239,6 +1248,18 @@ mod tests {
         s.signed_in = true;
         s.add_to(track("a"));
         assert!(s.adding.is_some());
+    }
+
+    #[test]
+    fn coming_back_to_a_page_asks_again_for_the_covers_the_cache_let_go() {
+        let mut s = app();
+        s.art.start(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+        let song = Track { thumb: Some("cover".into()), ..track("a") };
+        s.home = Load::Ready(Home { chips: Vec::new(), shelves: vec![Shelf::Songs { title: "Picks".into(), tracks: vec![song] }], more: None });
+        s.go(Route::Search);
+        assert!(!s.art.holds("cover"), "nothing asked for it yet");
+        s.go_back();
+        assert!(s.art.holds("cover"));
     }
 
     #[test]

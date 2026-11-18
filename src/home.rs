@@ -11,7 +11,7 @@ use ytmapi_rs::auth::AuthToken;
 use ytmapi_rs::parse::{ParseFrom, ProcessedResult};
 use ytmapi_rs::query::{PostMethod, PostQuery, Query};
 
-use crate::api::{CARD, ROW, resized};
+use crate::api::{card_px, resized, row_px};
 use crate::model::{Chip, Home, Item, Kind, Shelf, Tile, Track};
 
 /// The home page, filtered by a chip's `params` when there is one; with `more`, the shelves
@@ -90,7 +90,7 @@ fn shelf(section: &Value) -> Option<Shelf> {
 fn tile(item: &Value) -> Option<Tile> {
     let title = text(&item["title"]);
     let subtitle = runs(&item["subtitle"]);
-    let thumb = thumb(item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"), CARD);
+    let thumb = thumb(item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"), card_px());
     let to = &item["navigationEndpoint"];
     if let Some(id) = to.pointer("/watchEndpoint/videoId").and_then(Value::as_str) {
         return Some(Tile::Play(Track {
@@ -132,7 +132,7 @@ fn song_row(row: &Value) -> Option<Track> {
         artist: column(1).map(|c| artist(runs(c))).unwrap_or_default(),
         album,
         duration: String::new(),
-        thumb: thumb(row.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"), ROW),
+        thumb: thumb(row.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"), row_px()),
         liked: false,
     })
 }

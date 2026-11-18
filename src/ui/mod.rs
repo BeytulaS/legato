@@ -56,6 +56,8 @@ fn ambient(s: &App) -> El {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.settle_palette(cx.system_dark(), cx.accent());
+    s.settle_scale(cx.env().scale);
+    s.art.begin_pass();
     let p = &s.pal();
     cx.help_look(parts::tooltip(p));
     if s.zen {

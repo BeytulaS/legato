@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use futures::TryStreamExt;
@@ -306,9 +307,10 @@ async fn youtube_lyrics<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Option<L
     Ok((!lyrics.lyrics.trim().is_empty()).then(|| Lyrics::plain(&lyrics.lyrics, "YouTube Music")))
 }
 
-/// The same artwork at a size that draws sharp across a large cover.
+/// The same artwork at a size that draws sharp across a large cover: the now-playing view's is
+/// up to 560 points wide. Never more than 720 pixels, which a 2x display has always been given.
 pub fn large(url: &str) -> String {
-    resized(url, 720)
+    resized(url, pixels(560.0, scale()).min(720))
 }
 
 fn text(e: ytmapi_rs::Error) -> String {
@@ -348,9 +350,41 @@ pub fn resized(url: &str, want: u64) -> String {
     }
 }
 
-pub const ROW: u64 = 120;
-pub const CARD: u64 = 360;
-const HERO: u64 = 544;
+/// The display's pixels per point, as bits of an `f32`. Thumbnails are asked for at the size
+/// they draw at on it: a 1x display shows a cover with a quarter of the pixels a 2x one needs,
+/// and each pixel asked for is fetched, decoded and kept in memory. It starts at 2, so what is
+/// asked for before the window has said is never soft.
+static SCALE: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
+
+/// Tells the worker the display's scale. Pictures already fetched keep the size they have.
+pub fn set_scale(scale: f32) {
+    if scale.is_finite() {
+        SCALE.store(scale.clamp(1.0, 3.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+fn pixels(points: f32, scale: f32) -> u64 {
+    (points * scale).ceil() as u64
+}
+
+/// A track's cover in a row or the bar, drawn up to 56 points wide.
+pub fn row_px() -> u64 {
+    pixels(60.0, scale())
+}
+
+/// A card's cover, drawn 164 points wide.
+pub fn card_px() -> u64 {
+    pixels(180.0, scale())
+}
+
+/// The cover at the top of an album's, playlist's or artist's page, drawn 212 points wide.
+fn hero_px() -> u64 {
+    pixels(272.0, scale())
+}
 
 fn names(artists: &[ParsedSongArtist]) -> String {
     artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
@@ -372,7 +406,7 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
             artist: s.artist,
             album: s.album.map(|a| a.name),
             duration: s.duration,
-            thumb: thumb(&s.thumbnails, ROW),
+            thumb: thumb(&s.thumbnails, row_px()),
             liked: false,
         }).collect(),
         albums: albums.unwrap_or_default().into_iter().map(|a| Item {
@@ -380,14 +414,14 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
             id: a.album_id.get_raw().to_string(),
             subtitle: joined(&[&a.artist, &a.year]),
             title: a.title,
-            thumb: thumb(&a.thumbnails, CARD),
+            thumb: thumb(&a.thumbnails, card_px()),
         }).collect(),
         artists: artists.unwrap_or_default().into_iter().map(|a| Item {
             kind: Kind::Artist,
             id: a.browse_id.get_raw().to_string(),
             title: a.artist,
             subtitle: a.subscribers.unwrap_or_default(),
-            thumb: thumb(&a.thumbnails, CARD),
+            thumb: thumb(&a.thumbnails, card_px()),
         }).collect(),
         playlists: playlists.unwrap_or_default().into_iter().filter_map(|p| match p {
             SearchResultPlaylist::Featured(p) => Some((p.playlist_id, p.title, joined(&[&p.author, &p.songs]), p.thumbnails)),
@@ -398,7 +432,7 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
             id: id.get_raw().to_string(),
             title,
             subtitle,
-            thumb: thumb(&thumbs, CARD),
+            thumb: thumb(&thumbs, card_px()),
         }).collect(),
     };
     match songs {
@@ -473,21 +507,21 @@ async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
             id: p.playlist_id.get_raw().to_string(),
             title: p.title,
             subtitle: joined(&[&p.author, &p.tracks]),
-            thumb: thumb(&p.thumbnails, CARD),
+            thumb: thumb(&p.thumbnails, card_px()),
         }).collect(),
         albums: albums.unwrap_or_default().into_iter().map(|a| Item {
             kind: Kind::Album,
             id: a.album_id.get_raw().to_string(),
             subtitle: joined(&[&a.artist, &a.year]),
             title: a.title,
-            thumb: thumb(&a.thumbnails, CARD),
+            thumb: thumb(&a.thumbnails, card_px()),
         }).collect(),
         artists: artists.unwrap_or_default().into_iter().map(|a| Item {
             kind: Kind::Artist,
             id: a.channel_id.get_raw().to_string(),
             title: a.name,
             subtitle: a.subscribers,
-            thumb: thumb(&a.thumbnails, CARD),
+            thumb: thumb(&a.thumbnails, card_px()),
         }).collect(),
     })
 }
@@ -495,7 +529,7 @@ async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
 async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
     let album = yt.get_album(AlbumID::from_raw(id)).await.map_err(text)?;
     let artist = names(&album.artists);
-    let art = thumb(&album.thumbnails, ROW);
+    let art = thumb(&album.thumbnails, row_px());
     let tracks = album.tracks.into_iter().map(|t| Track {
         id: t.video_id.get_raw().to_string(),
         title: t.title,
@@ -510,7 +544,7 @@ async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
         id: id.to_string(),
         subtitle: joined(&[&artist, &album.year, album.track_count_text.as_deref().unwrap_or(""), &album.duration]),
         title: album.title,
-        thumb: thumb(&album.thumbnails, HERO),
+        thumb: thumb(&album.thumbnails, hero_px()),
         tracks,
         own: None,
     })
@@ -524,7 +558,7 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             artist: names(&s.artists),
             album: Some(s.album.name),
             duration: s.duration,
-            thumb: thumb(&s.thumbnails, ROW),
+            thumb: thumb(&s.thumbnails, row_px()),
             liked: s.like_status == LikeStatus::Liked,
         }),
         PlaylistItem::Video(v) if v.is_available => Some(Track {
@@ -533,7 +567,7 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             artist: v.channel_name,
             album: None,
             duration: v.duration,
-            thumb: thumb(&v.thumbnails, ROW),
+            thumb: thumb(&v.thumbnails, row_px()),
             liked: v.like_status == LikeStatus::Liked,
         }),
         PlaylistItem::UploadSong(u) => Some(Track {
@@ -542,7 +576,7 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             artist: u.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
             album: u.album.map(|a| a.name),
             duration: u.duration,
-            thumb: thumb(&u.thumbnails, ROW),
+            thumb: thumb(&u.thumbnails, row_px()),
             liked: u.like_status == LikeStatus::Liked,
         }),
         _ => None,
@@ -600,7 +634,7 @@ async fn playlist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
     let (details, tracks) = tokio::join!(yt.get_playlist_details(PlaylistID::from_raw(&browse)), playlist_tracks(yt, id));
     let (tracks, own) = tracks?;
     let (title, subtitle, art) = match details {
-        Ok(d) => (d.title, joined(&[&d.author, &d.track_count_text, &d.duration]), thumb(&d.thumbnails, HERO)),
+        Ok(d) => (d.title, joined(&[&d.author, &d.track_count_text, &d.duration]), thumb(&d.thumbnails, hero_px())),
         // The liked-songs playlist has tracks but no details page.
         Err(_) if id == LIKED => ("Liked songs".to_string(), format!("{} songs", tracks.len()), None),
         Err(_) => ("Playlist".to_string(), format!("{} songs", tracks.len()), None),
@@ -635,14 +669,14 @@ async fn artist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Artist> {
             id: a.album_id.get_raw().to_string(),
             title: a.title,
             subtitle: a.year,
-            thumb: thumb(&a.thumbnails, CARD),
+            thumb: thumb(&a.thumbnails, card_px()),
         }).collect()
     };
     Ok(Artist {
         id: id.to_string(),
         name: artist.name,
         subtitle: artist.subscribers.map(|s| format!("{s} subscribers")).unwrap_or_default(),
-        thumb: thumb(&artist.thumbnails, HERO),
+        thumb: thumb(&artist.thumbnails, hero_px()),
         songs,
         albums: items(releases.albums),
         singles: items(releases.singles),
@@ -657,7 +691,7 @@ async fn radio<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
         artist: t.author,
         album: None,
         duration: t.duration,
-        thumb: thumb(&t.thumbnails, ROW),
+        thumb: thumb(&t.thumbnails, row_px()),
         liked: false,
     }).collect())
 }
@@ -698,6 +732,16 @@ mod tests {
         assert!(reports_signed_in(&flag("1")));
         assert!(!reports_signed_in(&flag("0")));
         assert!(!reports_signed_in(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn thumbnails_are_sized_for_the_display() {
+        assert_eq!((pixels(60.0, 1.0), pixels(180.0, 1.0), pixels(272.0, 1.0)), (60, 180, 272));
+        assert_eq!((pixels(60.0, 2.0), pixels(180.0, 2.0), pixels(272.0, 2.0)), (120, 360, 544));
+        assert_eq!(pixels(180.0, 1.5), 270);
+        // Before the window has said, they are sized for a 2x display.
+        assert_eq!((row_px(), card_px(), hero_px()), (120, 360, 544));
+        assert_eq!(large("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"), "https://lh3.googleusercontent.com/abc=w720-h720-l90-rj");
     }
 
     #[test]
