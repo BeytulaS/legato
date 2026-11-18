@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
@@ -56,7 +57,8 @@ fn meter() -> String {
 const LEVELS: u64 = 9;
 
 pub struct Player {
-    child: Option<Child>,
+    /// mpv, once the thread that starts it has.
+    child: Arc<Mutex<Option<Child>>>,
     commands: Sender<Value>,
     pub events: Receiver<Event>,
 }
@@ -70,14 +72,22 @@ impl Player {
     pub fn spawn_with(volume: f64, quality: Quality, extra: &[&str], wake: impl Fn() + Send + Clone + 'static) -> Player {
         let (commands, command_rx) = channel::<Value>();
         let (event_tx, events) = channel();
-        let (child, mut stream) = match start(volume, quality, extra) {
-            Ok(started) => started,
-            Err(e) => {
-                let _ = event_tx.send(Event::Failed(format!("Couldn't start mpv: {e}. Install it with: {INSTALL}")));
-                return Player { child: None, commands, events };
-            }
-        };
+        let child = Arc::new(Mutex::new(None));
+        let (started, extra) = (child.clone(), extra.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        // mpv starts on this thread, so asking it what options it has first (`lean`) doesn't
+        // hold up the window. Commands sent meanwhile wait in the channel.
         std::thread::spawn(move || {
+            let mut stream = match start(volume, quality, &extra) {
+                Ok((child, stream)) => {
+                    *started.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                    stream
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::Failed(format!("Couldn't start mpv: {e}. Install it with: {INSTALL}")));
+                    wake();
+                    return;
+                }
+            };
             if let Ok(reader) = stream.try_clone() {
                 let wake = wake.clone();
                 std::thread::spawn(move || read_events(reader, event_tx, wake));
@@ -91,7 +101,7 @@ impl Player {
                 }
             }
         });
-        Player { child: Some(child), commands, events }
+        Player { child, commands, events }
     }
     fn command(&self, args: Value) {
         let _ = self.commands.send(json!({ "command": args }));
@@ -138,7 +148,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
+        if let Some(child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -166,12 +176,44 @@ fn with_homebrew(path: Option<std::ffi::OsString>) -> std::ffi::OsString {
 /// never leaves music playing with no window to stop it.
 const MPV_FD: i32 = 3;
 
-fn start(volume: f64, quality: Quality, extra: &[&str]) -> std::io::Result<(Child, UnixStream)> {
-    let (ours, theirs) = UnixStream::pair()?;
+/// mpv, found on the PATH.
+fn mpv() -> Command {
+    #[allow(unused_mut)]
     let mut command = Command::new("mpv");
+    // An app opened from Finder gets launchd's bare PATH, which leaves out Homebrew, where mpv
+    // and yt-dlp live. Setting it on the command also lets mpv find yt-dlp.
+    #[cfg(target_os = "macos")]
+    command.env("PATH", with_homebrew(std::env::var_os("PATH")));
+    command
+}
+
+/// The scripts mpv builds in for its own window: the on-screen controller, the stats overlay,
+/// the console, menus and the rest. Each runs a Lua interpreter on a thread of its own, about
+/// 2 MB apiece, and Legato shows none of them. The one script it needs, the hook that asks
+/// yt-dlp for a stream, has no switch here and stays.
+const SCRIPTS: [&str; 9] = [
+    "osc", "load-stats-overlay", "load-osd-console", "load-console", "load-auto-profiles", "load-select", "load-commands",
+    "load-positioning", "load-context-menu",
+];
+
+/// The arguments that turn off each of [`SCRIPTS`] this mpv has. mpv refuses to start when given
+/// an option it doesn't know, and newer versions have more of these than older ones, so only the
+/// ones in its own `--list-options` are passed.
+fn lean(options: &str) -> Vec<String> {
+    let known: Vec<&str> = options.lines().filter_map(|line| line.split_whitespace().next()?.strip_prefix("--")).collect();
+    SCRIPTS.iter().filter(|script| known.contains(script)).map(|script| format!("--{script}=no")).collect()
+}
+
+fn start(volume: f64, quality: Quality, extra: &[String]) -> std::io::Result<(Child, UnixStream)> {
+    let (ours, theirs) = UnixStream::pair()?;
+    // A missing mpv lists nothing, and the spawn below is what reports it.
+    let options = mpv().args(["--no-config", "--list-options"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let options = options.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+    let mut command = mpv();
     command
         .args(["--no-config", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no"])
         .args(["--ytdl=yes", "--cache=yes", "--audio-client-name=legato"])
+        .args(lean(&options))
         .arg(format!("--ytdl-format={}", quality.format()))
         .args(extra)
         .arg(format!("--volume={volume}"))
@@ -179,10 +221,6 @@ fn start(volume: f64, quality: Quality, extra: &[&str]) -> std::io::Result<(Chil
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // An app opened from Finder gets launchd's bare PATH, which leaves out Homebrew, where mpv
-    // and yt-dlp live. Setting it on the command also lets mpv find yt-dlp.
-    #[cfg(target_os = "macos")]
-    command.env("PATH", with_homebrew(std::env::var_os("PATH")));
     let fd = theirs.as_raw_fd();
     // SAFETY: `dup2` and `fcntl` are async-signal-safe. Both sockets are close-on-exec, which
     // `dup2` drops from the copy; if the socket already is fd 3, clear the flag on it instead.
@@ -274,6 +312,14 @@ mod tests {
         let meter = r#"{"event":"property-change","id":9,"name":"af-metadata/meter","data":{"lavfi.astats.1.RMS_level":"-9","lavfi.astats.3.RMS_level":"-20.5","lavfi.astats.10.RMS_level":"-inf"}}"#;
         let Some(Event::Levels(l)) = parse(meter) else { panic!() };
         assert_eq!((l[0], l[1], l[7]), (-20.5, -120.0, -120.0));
+    }
+
+    #[test]
+    fn only_the_scripts_this_mpv_can_turn_off_are_turned_off() {
+        // As `mpv --list-options` prints them.
+        let old = "Options:\n\n --osc                            Flag (default: yes)\n --load-stats-overlay             Flag (default: yes)\n --load-scripts                   Flag (default: yes)\n --oscillate                      Flag\n";
+        assert_eq!(lean(old), ["--osc=no", "--load-stats-overlay=no"]);
+        assert_eq!(lean(""), Vec::<String>::new(), "an mpv that lists nothing is started as before");
     }
 
     /// Plays a real track through mpv and yt-dlp, with no sound: `cargo test -- --ignored live`.
