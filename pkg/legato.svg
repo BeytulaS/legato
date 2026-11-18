@@ -1,5 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="teal" gradientUnits="userSpaceOnUse" x1="15.83" y1="0" x2="48.17" y2="0"><stop offset="0" stop-color="#4f8a7f"/><stop offset="1" stop-color="#b2e3d6"/></linearGradient>
+    <clipPath id="head"><ellipse cx="32" cy="41.58" rx="17" ry="12.8" transform="rotate(-28 32 41.58)"/></clipPath>
+  </defs>
   <rect width="64" height="64" rx="14" fill="#1e1e1e"/>
-  <path d="M12 11a2 2 0 0 1 4 0a4 4 0 0 1-8 0a6 6 0 0 1 12 0a8 8 0 0 1-16 0" transform="translate(8 8) scale(2)"
-        fill="none" stroke="#7daea3" stroke-width="2.1" stroke-linecap="round"/>
+  <g fill="url(#teal)">
+    <g clip-path="url(#head)">
+      <rect x="15.83" y="0" width="1.62" height="64"/>
+      <rect x="19.05" y="0" width="2.6" height="64"/>
+      <rect x="23.25" y="0" width="3.57" height="64"/>
+      <rect x="28.42" y="0" width="4.54" height="64"/>
+      <rect x="34.56" y="0" width="5.52" height="64"/>
+      <rect x="41.68" y="0" width="6.49" height="64"/>
+    </g>
+    <rect x="41.68" y="8.58" width="6.49" height="30.44" rx="2.2"/>
+  </g>
 </svg>
