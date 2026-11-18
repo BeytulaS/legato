@@ -3,9 +3,9 @@
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use super::icons;
-use super::parts::{BODY, CAPS, Effects, GRIP, H1, HEART, LEAD, SMALL, TIME, art, button, editable, heading, icon_button, message, shelf, track_list, track_row};
+use super::parts::{BODY, CAPS, Effects, GRIP, H1, HEART, LEAD, SMALL, TIME, art, button, byline, editable, heading, icon_button, message, shelf, track_list, track_row};
 use crate::app::{App, Load, Route, Source};
-use crate::model::{Item, Kind, LIKED};
+use crate::model::{Credit, Item, Kind, LIKED};
 
 pub fn main(s: &App) -> El {
     let page = match &s.route {
@@ -22,7 +22,9 @@ pub fn main(s: &App) -> El {
         main = main.child(glow);
     }
     // The bar is drawn last, over the page, so what scrolls under it shows through frosted.
-    main.child(page).child(top_bar(s))
+    // The bar sits inside the sheet's rim, so the page starts below the rim too: what scrolls
+    // up must not show, sharp, in the line between them.
+    main.child(page.mt(1.0)).child(top_bar(s))
 }
 
 /// The height of the frosted top bar; every page leaves this much room above its content.
@@ -135,7 +137,7 @@ fn library(s: &App) -> El {
     scroll_page("library".into(), page)
 }
 
-fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, subtitle: &str, source: Source) -> El {
+fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, subtitle: &str, credits: &[Credit], source: Source) -> El {
     let p = &s.pal();
     const SIZE: f32 = 212.0;
     let has_tracks = !s.tracks(source).is_empty();
@@ -155,7 +157,7 @@ fn hero(s: &App, thumb: &Option<String>, round: bool, kind: &str, title: &str, s
         .child(col().grow(1.0).min_w(0.0).gap(8.0)
             .child(text(kind.to_string()).font(CAPS).color(p.accent))
             .child(text(title.to_string()).font(H1).color(p.text).max_lines(2))
-            .child(text(subtitle.to_string()).font(BODY).color(p.dim).truncate())
+            .child(byline(s, subtitle.to_string(), credits, BODY, p.dim))
             .child(actions))
 }
 
@@ -186,7 +188,7 @@ fn collection_hero(s: &App) -> El {
     }
     columns = columns.child(row().w(TIME).justify_end().child(icon(&icons::CLOCK, 13.0).color(p.faint)));
     col().w_full().pt(TOP)
-        .child(hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, Source::Collection))
+        .child(hero(s, &c.thumb, false, kind, &c.title, &c.subtitle, &c.artists, Source::Collection))
         .child(col().w_full().pb(6.0).child(columns).child(el().w_full().h(1.0).fill(p.line)))
 }
 
@@ -204,7 +206,7 @@ fn artist(s: &App) -> El {
         Load::Failed(e) => return message(s, "Couldn't open this artist", e),
         Load::Ready(a) => a,
     };
-    let mut page = col().child(hero(s, &a.thumb, true, "ARTIST", &a.name, &a.subtitle, Source::Artist));
+    let mut page = col().child(hero(s, &a.thumb, true, "ARTIST", &a.name, &a.subtitle, &[], Source::Artist));
     if !a.songs.is_empty() {
         let mut songs = col().w_full().child(heading(s, "Top songs").pb(10.0));
         for (i, track) in a.songs.iter().enumerate().take(8) {

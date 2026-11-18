@@ -18,7 +18,7 @@ use ytmapi_rs::parse::{ParsedSongArtist, PlaylistItem, SearchResultPlaylist};
 use ytmapi_rs::query::GetPlaylistTracksQuery;
 
 use crate::lyrics::{self as words, Lyrics};
-use crate::model::{Artist, Collection, Home, Item, Kind, LIKED, Library, SearchResults, Track};
+use crate::model::{Artist, Collection, Credit, Home, Item, Kind, LIKED, Library, SearchResults, Track};
 
 #[derive(Debug)]
 pub enum Request {
@@ -418,6 +418,20 @@ fn names(artists: &[ParsedSongArtist]) -> String {
     artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
+/// The artists among `artists` that have a page.
+fn credits(artists: &[ParsedSongArtist]) -> Vec<Credit> {
+    artists.iter().filter_map(|a| Some(Credit { name: a.name.clone(), id: a.id.as_ref()?.get_raw().to_string() })).collect()
+}
+
+/// A search's songs name their artists only as a line of text, so a song credits the artists
+/// the same search found whose names stand whole in that line.
+fn found_in(line: &str, artists: &[Item]) -> Vec<Credit> {
+    artists.iter()
+        .filter(|a| crate::model::name_at(line, &a.title).is_some())
+        .map(|a| Credit { name: a.title.clone(), id: a.id.clone() })
+        .collect()
+}
+
 fn joined(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.trim().is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
@@ -427,11 +441,20 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
         tokio::join!(yt.search_songs(query), yt.search_albums(query), yt.search_artists(query), yt.search_playlists(query));
     // One failed section shouldn't hide the others; only a search with nothing to show is an error.
     let songs = songs.map_err(text);
+    let artists: Vec<Item> = artists.unwrap_or_default().into_iter().map(|a| Item {
+        kind: Kind::Artist,
+        id: a.browse_id.get_raw().to_string(),
+        title: a.artist,
+        subtitle: a.subscribers.unwrap_or_default(),
+        thumb: thumb(&a.thumbnails, card_px()),
+    }).collect();
     let results = SearchResults {
         songs: songs.clone().unwrap_or_default().into_iter().map(|s| Track {
             id: s.video_id.get_raw().to_string(),
             title: s.title,
+            artists: found_in(&s.artist, &artists),
             artist: s.artist,
+            album_id: s.album.as_ref().map(|a| a.id.get_raw().to_string()),
             album: s.album.map(|a| a.name),
             duration: s.duration,
             thumb: thumb(&s.thumbnails, row_px()),
@@ -444,13 +467,7 @@ async fn search<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> Res<SearchResults
             title: a.title,
             thumb: thumb(&a.thumbnails, card_px()),
         }).collect(),
-        artists: artists.unwrap_or_default().into_iter().map(|a| Item {
-            kind: Kind::Artist,
-            id: a.browse_id.get_raw().to_string(),
-            title: a.artist,
-            subtitle: a.subscribers.unwrap_or_default(),
-            thumb: thumb(&a.thumbnails, card_px()),
-        }).collect(),
+        artists,
         playlists: playlists.unwrap_or_default().into_iter().filter_map(|p| match p {
             SearchResultPlaylist::Featured(p) => Some((p.playlist_id, p.title, joined(&[&p.author, &p.songs]), p.thumbnails)),
             SearchResultPlaylist::Community(p) => Some((p.playlist_id, p.title, joined(&[&p.author, &p.views]), p.thumbnails)),
@@ -594,12 +611,15 @@ async fn library(yt: &YtMusic<BrowserToken>) -> Res<Library> {
 async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
     let album = yt.get_album(AlbumID::from_raw(id)).await.map_err(text)?;
     let artist = names(&album.artists);
+    let credited = credits(&album.artists);
     let art = thumb(&album.thumbnails, row_px());
     let tracks = album.tracks.into_iter().map(|t| Track {
         id: t.video_id.get_raw().to_string(),
         title: t.title,
         artist: artist.clone(),
+        artists: credited.clone(),
         album: Some(album.title.clone()),
+        album_id: Some(id.to_string()),
         duration: t.duration,
         thumb: art.clone(),
         liked: t.like_status == LikeStatus::Liked,
@@ -608,6 +628,7 @@ async fn album<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
         kind: Kind::Album,
         id: id.to_string(),
         subtitle: joined(&[&artist, &album.year, album.track_count_text.as_deref().unwrap_or(""), &album.duration]),
+        artists: credited,
         title: album.title,
         thumb: thumb(&album.thumbnails, hero_px()),
         tracks,
@@ -621,6 +642,8 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             id: s.video_id.get_raw().to_string(),
             title: s.title,
             artist: names(&s.artists),
+            artists: credits(&s.artists),
+            album_id: Some(s.album.id.get_raw().to_string()),
             album: Some(s.album.name),
             duration: s.duration,
             thumb: thumb(&s.thumbnails, row_px()),
@@ -630,7 +653,9 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             id: v.video_id.get_raw().to_string(),
             title: v.title,
             artist: v.channel_name,
+            artists: Vec::new(),
             album: None,
+            album_id: None,
             duration: v.duration,
             thumb: thumb(&v.thumbnails, row_px()),
             liked: v.like_status == LikeStatus::Liked,
@@ -639,7 +664,9 @@ fn playlist_track(item: PlaylistItem) -> Option<Track> {
             id: u.video_id.get_raw().to_string(),
             title: u.title,
             artist: u.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+            artists: Vec::new(),
             album: u.album.map(|a| a.name),
+            album_id: None,
             duration: u.duration,
             thumb: thumb(&u.thumbnails, row_px()),
             liked: u.like_status == LikeStatus::Liked,
@@ -704,7 +731,7 @@ async fn playlist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Collection> {
         Err(_) if id == LIKED => ("Liked songs".to_string(), format!("{} songs", tracks.len()), None),
         Err(_) => ("Playlist".to_string(), format!("{} songs", tracks.len()), None),
     };
-    Ok(Collection { kind: Kind::Playlist, id: id.to_string(), title, subtitle, thumb: art, tracks, own })
+    Ok(Collection { kind: Kind::Playlist, id: id.to_string(), title, subtitle, artists: Vec::new(), thumb: art, tracks, own })
 }
 
 async fn artist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Artist> {
@@ -721,7 +748,9 @@ async fn artist<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Artist> {
                 id: s.video_id.get_raw().to_string(),
                 title: s.title.clone(),
                 artist: names(&s.artists),
+                artists: credits(&s.artists),
                 album: Some(s.album.name.clone()),
+                album_id: Some(s.album.id.get_raw().to_string()),
                 duration: String::new(),
                 thumb: None,
                 liked: s.like_status == LikeStatus::Liked,
@@ -754,7 +783,9 @@ async fn radio<A: AuthToken>(yt: &YtMusic<A>, id: &str) -> Res<Vec<Track>> {
         id: t.video_id.get_raw().to_string(),
         title: t.title,
         artist: t.author,
+        artists: Vec::new(),
         album: None,
+        album_id: None,
         duration: t.duration,
         thumb: thumb(&t.thumbnails, row_px()),
         liked: false,

@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, Phase, SurfaceFit, col, el, icon, row, text};
 
 use super::icons;
-use super::parts::{Effects, FIGURE, SMALL, STRONG, art, icon_button, slider};
+use super::parts::{Effects, FIGURE, SMALL, STRONG, art, byline, icon_button, slider};
 use crate::app::{App, Playback};
 use crate::model::clock;
 use crate::queue::Repeat;
@@ -35,7 +35,7 @@ fn now_playing(s: &App) -> El {
         .child(cover)
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(text(track.title.clone()).key("now-title").font(STRONG).color(p.text).truncate())
-            .child(text(track.artist.clone()).key("now-artist").font(SMALL).color(p.dim).truncate()))
+            .child(byline(s, track.artist.clone(), &track.artists, SMALL, p.dim).key("now-artist")))
         .on_press(|s: &mut App| s.toggle_now());
     let mut side = side.child(opener);
     if s.signed_in {

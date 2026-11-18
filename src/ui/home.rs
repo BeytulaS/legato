@@ -3,7 +3,7 @@
 use rune::{Color, Cursor, El, col, row, text};
 
 use super::pages::scroll_page;
-use super::parts::{CARD, Effects, SMALL, STRONG, art, card, card_frame, equalizer, heading, is_current, message};
+use super::parts::{CARD, Effects, SMALL, STRONG, art, byline, card, card_frame, equalizer, heading, is_current, message};
 use crate::app::{App, Load, Playback, Source};
 use crate::model::{Shelf, Tile, Track};
 
@@ -76,7 +76,8 @@ fn covers(s: &App, n: usize, title: &str, tiles: &[Tile]) -> El {
             Tile::Play(track) => {
                 let cover = playing_over(s, track, art(s, &track.thumb, CARD, p.r(8.0)), CARD, p.r(8.0));
                 let play = track.clone();
-                card_frame(s, key, cover, &track.title, &track.artist).on_press(move |s: &mut App| s.play_track(play.clone()))
+                let by = byline(s, track.artist.clone(), &track.artists, SMALL, p.dim);
+                card_frame(s, key, cover, &track.title, by).on_press(move |s: &mut App| s.play_track(play.clone()))
             }
         });
     }
@@ -116,7 +117,7 @@ fn pick(s: &App, n: usize, i: usize, track: &Track) -> El {
         .child(cover)
         .child(col().grow(1.0).min_w(0.0).gap(1.0)
             .child(text(track.title.clone()).font(STRONG).color(if current { p.accent } else { p.text }).truncate())
-            .child(text(by).font(SMALL).color(p.dim).truncate()))
+            .child(byline(s, by, &track.artists, SMALL, p.dim)))
         .on_press(move |s: &mut App| s.play_from(Source::Home(n), i))
 }
 

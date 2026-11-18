@@ -2,7 +2,7 @@
 //! looked at without a network, an account or sound.
 
 use crate::app::{App, Load, Playback, Route};
-use crate::model::{Artist, Chip, Collection, Home, Item, Kind, Library, SearchResults, Shelf, Tile, Track};
+use crate::model::{Artist, Chip, Collection, Credit, Home, Item, Kind, Library, SearchResults, Shelf, Tile, Track};
 use crate::theme::Palette;
 
 /// Two colours per made-up cover, top-left to bottom-right.
@@ -70,7 +70,9 @@ fn tracks() -> Vec<Track> {
         id: format!("fixture-{i}"),
         title: title.to_string(),
         artist: artist.to_string(),
+        artists: vec![Credit { name: artist.to_string(), id: format!("artist-{artist}") }],
         album: Some(album.to_string()),
+        album_id: Some(format!("album-{album}")),
         duration: duration.to_string(),
         thumb: cover(ALBUMS.iter().position(|a| a == album).unwrap_or(0)),
         liked: i % 4 == 1,
@@ -161,6 +163,7 @@ pub fn album(s: &mut App) {
         id: "Album-0".into(),
         title: "Harbour Lights".into(),
         subtitle: "Marlow & the Tide · 2023 · 10 songs · 41 minutes".into(),
+        artists: vec![Credit { name: "Marlow & the Tide".into(), id: "artist-Marlow & the Tide".into() }],
         thumb: cover(0),
         tracks: tracks(),
         own: None,
@@ -179,6 +182,7 @@ pub fn playlist(s: &mut App) {
         id: "Playlist-0".into(),
         title: "Morning coffee".into(),
         subtitle: "You · 10 songs · 38 minutes".into(),
+        artists: Vec::new(),
         thumb: cover(9),
         own: Some((0..tracks.len()).map(|i| format!("entry-{i}")).collect()),
         tracks,

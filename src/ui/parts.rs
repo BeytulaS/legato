@@ -3,12 +3,12 @@
 use std::borrow::Cow;
 
 use rune::tok::TextStyle;
-use rune::{Anim, Color, HelpLook, Shadow, Cursor, Drag, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, HelpLook, Shadow, Cursor, Drag, El, GrowthSpec, Icon, Link, LinkPaint, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 
 use super::icons;
 use crate::theme::Palette;
-use crate::app::{App, Source};
-use crate::model::{Item, Kind, Track};
+use crate::app::{App, Route, Source};
+use crate::model::{Credit, Item, Kind, Track};
 
 pub const H1: TextStyle = TextStyle::new(44.0, 800.0).lh(50.0).tracking(-1.4);
 pub const H2: TextStyle = TextStyle::new(19.0, 700.0).lh(24.0).tracking(-0.3);
@@ -156,7 +156,7 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     };
     let names = col().grow(3.0).min_w(0.0).gap(1.0)
         .child(text(track.title.clone()).font(STRONG).color(ink).truncate())
-        .child(text(track.artist.clone()).font(SMALL).color(p.dim).truncate());
+        .child(byline(s, track.artist.clone(), &track.artists, SMALL, p.dim));
     let editable = editable(s, source);
     let dragged = editable && s.dragging.is_some_and(|d| d.from == index);
     let mut line = row().w_full().h(52.0).px(10.0).gap(14.0).center_y().radius(p.r(8.0)).cursor(Cursor::Pointer)
@@ -169,7 +169,12 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
     line = line.child(lead).child(names);
     if !compact {
         if let Some(album) = track.album.as_ref().filter(|_| !on_album) {
-            line = line.child(text(album.clone()).font(SMALL).color(p.faint).truncate().grow(2.0).min_w(0.0));
+            let mut name = text(album.clone()).font(SMALL).color(p.faint).truncate().grow(2.0).min_w(0.0);
+            if let Some(id) = &track.album_id {
+                name = name.link(link(s, 0..album.len(), format!("album:{id}"), "Open the album"))
+                    .on_link(|s: &mut App, to: &str, _: &mut Tx| follow(s, to));
+            }
+            line = line.child(name);
         }
         let id = track.id.clone();
         let liked = track.liked;
@@ -199,6 +204,37 @@ pub fn track_row(s: &App, source: Source, index: usize, track: &Track) -> El {
         }
     }
     slot
+}
+
+/// A line naming artists, such as "Justice & Tame Impala" or "Tame Impala · 2015", each of
+/// `credits` in it a link to their page, except on that artist's own page.
+pub fn byline(s: &App, line: String, credits: &[Credit], font: TextStyle, color: Color) -> El {
+    let here = match &s.route {
+        Route::Artist(id) => Some(id.as_str()),
+        _ => None,
+    };
+    let mut el = text(line.clone()).font(font).color(color).truncate();
+    for artist in credits.iter().filter(|a| Some(a.id.as_str()) != here) {
+        if let Some(at) = crate::model::name_at(&line, &artist.name) {
+            el = el.link(link(s, at..at + artist.name.len(), format!("artist:{}", artist.id), "Open the artist"));
+        }
+    }
+    el.on_link(|s: &mut App, to: &str, _: &mut Tx| follow(s, to))
+}
+
+/// A name that opens its page, lighting and underlining under the pointer.
+fn link(s: &App, range: std::ops::Range<usize>, to: String, help: &str) -> Link {
+    let p = &s.pal();
+    Link::new(range, to).help(help).hover(LinkPaint::new().color(p.text).underline(p.text.alpha(0.5)))
+}
+
+/// Opens the page a [`link`] names: "artist:ID" or "album:ID".
+fn follow(s: &mut App, to: &str) {
+    match to.split_once(':') {
+        Some(("artist", id)) => s.go(Route::Artist(id.to_string())),
+        Some(("album", id)) => s.go(Route::Collection(Kind::Album, id.to_string())),
+        _ => {}
+    }
 }
 
 /// The handle a playlist's row is dragged by to a new place.
@@ -270,18 +306,18 @@ pub fn card(s: &App, key: String, item: &Item) -> El {
     } else {
         art(s, &item.thumb, CARD, round)
     };
-    card_frame(s, key, cover, &item.title, &item.subtitle).on_press(move |s: &mut App| s.open(&open))
+    card_frame(s, key, cover, &item.title, text(item.subtitle.clone()).font(SMALL).color(s.pal().dim).truncate()).on_press(move |s: &mut App| s.open(&open))
 }
 
 /// A cover with two lines under it, for a card to give a press to.
-pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: &str) -> El {
+pub fn card_frame(s: &App, key: String, cover: El, title: &str, subtitle: El) -> El {
     let p = &s.pal();
     col().key(key).w(CARD + 16.0).padding(8.0).gap(10.0).radius(p.r(12.0)).hover(p.text.alpha(0.05)).cursor(Cursor::Pointer)
         .press_scale(0.98)
         .child(cover.shade(s, 10.0, 28.0, Color::BLACK.alpha(0.28)))
         .child(col().gap(2.0)
             .child(text(title.to_string()).font(STRONG).color(p.text).truncate())
-            .child(text(subtitle.to_string()).font(SMALL).color(p.dim).truncate()))
+            .child(subtitle))
 }
 
 /// A section's title.

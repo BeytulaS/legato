@@ -5,7 +5,7 @@ use rune::tok::TextStyle;
 use rune::{Color, Cursor, Cx, El, ScrollSpec, SurfaceFit, col, icon, row, spacer, text};
 
 use super::icons;
-use super::parts::{BODY, CAPS, Effects, H2, STRONG, icon_button, track_list};
+use super::parts::{BODY, CAPS, Effects, H2, STRONG, byline, icon_button, track_list};
 use crate::app::{App, Load, Source};
 use crate::lyrics::Lyrics;
 use crate::model::Track;
@@ -44,7 +44,7 @@ fn about(s: &App, cx: &Cx<App>, track: &Track) -> El {
             .child(cover(s, track, side))
             .child(col().w(side).gap(6.0)
                 .child(text(track.title.clone()).key("now-view-title").font(TITLE).color(p.text).wrap().max_lines(2))
-                .child(text(track.artist.clone()).font(BODY).color(p.dim).truncate())
+                .child(byline(s, track.artist.clone(), &track.artists, BODY, p.dim))
                 .child(text(track.album.clone().unwrap_or_default().to_uppercase()).font(CAPS).color(p.faint).truncate())))
 }
 

@@ -6,11 +6,38 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// The artists in `artist` that have a page, each named there as written here.
+    pub artists: Vec<Credit>,
     pub album: Option<String>,
+    /// The album's page, when the API names it.
+    pub album_id: Option<String>,
     /// "3:42", as YouTube Music writes it; empty when it doesn't say.
     pub duration: String,
     pub thumb: Option<String>,
     pub liked: bool,
+}
+
+/// An artist a track credits, with the id of their page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    pub id: String,
+}
+
+/// Where `name` stands whole in a line of artists, as YouTube Music joins them: "Justice &
+/// Tame Impala", "Nine Violet, Odile Faure", "Tame Impala · 2015". It starts and ends where the line's names do, so
+/// "Marlow & the Tide" is found whole and "Tame" is not found in "Tame Impala".
+pub fn name_at(line: &str, name: &str) -> Option<usize> {
+    let mut starts = vec![0];
+    let mut ends = vec![line.len()];
+    for sep in [", ", " & ", " · "] {
+        for (at, _) in line.match_indices(sep) {
+            ends.push(at);
+            starts.push(at + sep.len());
+        }
+    }
+    line.match_indices(name).map(|(at, _)| at)
+        .find(|&at| !name.is_empty() && starts.contains(&at) && ends.contains(&(at + name.len())))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +80,8 @@ pub struct Collection {
     pub id: String,
     pub title: String,
     pub subtitle: String,
+    /// The artists `subtitle` names that have a page: an album's own.
+    pub artists: Vec<Credit>,
     pub thumb: Option<String>,
     pub tracks: Vec<Track>,
     /// For a playlist the account owns, the id of each of its entries, beside `tracks`: what
@@ -180,5 +209,19 @@ mod tests {
         assert_eq!(seconds(""), 0.0);
         assert_eq!(clock(222.4), "3:42");
         assert_eq!(clock(3723.0), "1:02:03");
+    }
+
+    #[test]
+    fn a_name_stands_whole_in_a_line_of_artists() {
+        let line = "Justice & Tame Impala";
+        assert_eq!(name_at(line, "Tame Impala"), Some(10));
+        assert_eq!(name_at(line, "Justice"), Some(0));
+        assert_eq!(name_at(line, "Tame"), None, "a name inside a longer one");
+        assert_eq!(name_at(line, "Impal"), None);
+        assert_eq!(name_at("Tame Impala, Tame", "Tame"), Some(13), "the whole one after a partial one");
+        assert_eq!(name_at("Marlow & the Tide, Odile Faure", "Marlow & the Tide"), Some(0), "a name with an ampersand in it");
+        assert_eq!(name_at("Marlow & the Tide", "the Tide"), Some(9));
+        assert_eq!(name_at("Tame Impala · Currents", "Tame Impala"), Some(0), "before an album or a year");
+        assert_eq!(name_at(line, ""), None);
     }
 }

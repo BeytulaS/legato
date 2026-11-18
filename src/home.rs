@@ -12,7 +12,7 @@ use ytmapi_rs::parse::{ParseFrom, ProcessedResult};
 use ytmapi_rs::query::{PostMethod, PostQuery, Query};
 
 use crate::api::{card_px, resized, row_px};
-use crate::model::{Chip, Home, Item, Kind, Shelf, Tile, Track};
+use crate::model::{Chip, Credit, Home, Item, Kind, Shelf, Tile, Track};
 
 /// The home page, filtered by a chip's `params` when there is one; with `more`, the shelves
 /// that follow the ones already shown.
@@ -97,7 +97,9 @@ fn tile(item: &Value) -> Option<Tile> {
             id: id.to_string(),
             title,
             artist: artist(subtitle),
+            artists: credits(subtitle),
             album: None,
+            album_id: None,
             duration: String::new(),
             thumb,
             liked: false,
@@ -125,12 +127,15 @@ fn song_row(row: &Value) -> Option<Track> {
         .or_else(|| first.pointer("/runs/0/navigationEndpoint/watchEndpoint/videoId"))?
         .as_str()?;
     // Only an album links to a page; anything else in that column is a count.
-    let album = column(2).filter(|c| c.pointer("/runs/0/navigationEndpoint/browseEndpoint").is_some()).map(text);
+    let album = column(2).and_then(|c| Some((text(c), c.pointer("/runs/0/navigationEndpoint/browseEndpoint/browseId")?.as_str()?)));
+    let by = column(1).map(runs).unwrap_or_default();
     Some(Track {
         id: id.to_string(),
         title: text(first),
-        artist: column(1).map(|c| artist(runs(c))).unwrap_or_default(),
-        album,
+        artist: artist(by),
+        artists: credits(by),
+        album_id: album.as_ref().map(|(_, id)| id.to_string()),
+        album: album.map(|(name, _)| name),
         duration: String::new(),
         thumb: thumb(row.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"), row_px()),
         liked: false,
@@ -162,6 +167,15 @@ fn artist(runs: &[Value]) -> String {
     let parts = groups(runs);
     let links = |g: &&&[Value]| g.iter().any(|r| r.pointer("/navigationEndpoint/browseEndpoint").is_some());
     parts.iter().find(links).or(parts.first()).map(|g| joined(g)).unwrap_or_default()
+}
+
+/// The runs that link to an artist's channel, whose ids start "UC".
+fn credits(runs: &[Value]) -> Vec<Credit> {
+    runs.iter().filter_map(|r| {
+        let id = r.pointer("/navigationEndpoint/browseEndpoint/browseId")?.as_str()?;
+        let name = r["text"].as_str()?;
+        id.starts_with("UC").then(|| Credit { name: name.to_string(), id: id.to_string() })
+    }).collect()
 }
 
 /// The smallest picture at least `want` wide, else the largest.
@@ -274,6 +288,9 @@ mod tests {
         let Shelf::Songs { tracks, .. } = &home.shelves[1] else { panic!("songs") };
         assert_eq!(tracks[0].artist, "Nine Violet & Odile Faure");
         assert_eq!(tracks[0].album.as_deref(), Some("Slow Orbit"));
+        assert_eq!(tracks[0].album_id.as_deref(), Some("MPREb_2"));
+        let ids: Vec<&str> = tracks[0].artists.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["UCviolet", "UCodile"]);
         assert_eq!(tracks[1].album, None, "a count is not an album");
     }
 
